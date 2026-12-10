@@ -1,0 +1,197 @@
+use fd_portfolio::execution::{
+    planck_session::PlanckSession,
+    planck_v4::{decode, Liquidity, Report},
+    AcceptedOrder, ExecutionAdapter, FillReport,
+};
+use fd_portfolio::{Book, BookError};
+use fd_types::{Side, Trade, TradeId};
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+const PRICE: i32 = 10004;
+const TIMEOUT: Duration = Duration::from_secs(2);
+
+fn read_report(socket: &mut TcpStream) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Planck report timeout",
+            ));
+        }
+        socket.set_read_timeout(Some(remaining))?;
+
+        let mut header = [0; 4];
+        socket.read_exact(&mut header)?;
+        let length = usize::from(u16::from_le_bytes([header[0], header[1]]));
+        if !(4..=48).contains(&length) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid frame length",
+            ));
+        }
+
+        let mut frame = vec![0; length];
+        frame[..4].copy_from_slice(&header);
+        if length > 4 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Planck body timeout",
+                ));
+            }
+            socket.set_read_timeout(Some(remaining))?;
+            socket.read_exact(&mut frame[4..])?;
+        }
+        if frame != [4, 0, 0x04, 0] {
+            return Ok(frame);
+        }
+    }
+}
+
+fn login(address: SocketAddr, client_id: u32) -> io::Result<TcpStream> {
+    let mut socket = TcpStream::connect_timeout(&address, TIMEOUT)?;
+    socket.set_nodelay(true)?;
+    socket.set_write_timeout(Some(TIMEOUT))?;
+
+    let mut request = [0; 40];
+    request[..4].copy_from_slice(&[40, 0, 0x01, 0]);
+    request[4..6].copy_from_slice(&4_u16.to_le_bytes());
+    request[8..12].copy_from_slice(&client_id.to_le_bytes());
+    socket.write_all(&request)?;
+    Ok(socket)
+}
+
+fn send_order(socket: &mut TcpStream, side: Side, quantity: u32) -> io::Result<()> {
+    let mut request = [0; 32];
+    request[..4].copy_from_slice(&[32, 0, 0x10, 0]);
+    request[4..6].copy_from_slice(&1_u16.to_le_bytes());
+    request[6] = match side {
+        Side::Buy => 0,
+        Side::Sell => 1,
+    };
+    request[8..16].copy_from_slice(&1_u64.to_le_bytes());
+    request[16..20].copy_from_slice(&PRICE.to_le_bytes());
+    request[20..24].copy_from_slice(&quantity.to_le_bytes());
+    socket.write_all(&request)
+}
+
+fn fixture_trade(order: &AcceptedOrder, fill: FillReport, ns: u64) -> Result<Trade, BookError> {
+    let ns =
+        i64::try_from(ns).map_err(|_| BookError::Economics("invalid Planck timestamp".into()))?;
+    Ok(Trade {
+        id: TradeId::new(),
+        instrument: order.instrument.clone(),
+        side: order.side,
+        quantity: f64::from(fill.quantity),
+        price: f64::from(fill.price_ticks),
+        cash: 0.0,
+        ts: chrono::DateTime::from_timestamp_nanos(ns),
+        trader: fill.order.client_id.to_string(),
+        book: order.book.clone(),
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated, fresh Planck v4 process and PLANCK_TEST_ADDR"]
+fn live_two_client_partial_fill() {
+    let address: SocketAddr = std::env::var("PLANCK_TEST_ADDR")
+        .expect("set PLANCK_TEST_ADDR to the local test venue")
+        .parse()
+        .expect("expected an IP address and port");
+    let mut adapter = ExecutionAdapter::default();
+    let mut book = Book::new();
+    let mut clients = Vec::new();
+
+    for (client_id, side, name, quantity) in [
+        (1001, Side::Sell, "SELLER", 10),
+        (1000, Side::Buy, "BUYER", 4),
+    ] {
+        let mut socket = login(address, client_id).unwrap();
+        let login_frame = read_report(&mut socket).unwrap();
+        let Report::LoginAccepted { epoch, .. } = decode(&login_frame, client_id, None).unwrap()
+        else {
+            panic!("expected login acceptance");
+        };
+
+        let mut session = PlanckSession::new(client_id);
+        session
+            .on_frame(&login_frame, &mut adapter, &mut book, fixture_trade)
+            .unwrap();
+        session
+            .register_intent(
+                1,
+                AcceptedOrder {
+                    instrument: "TEST".into(),
+                    book: name.into(),
+                    side,
+                    quantity,
+                },
+            )
+            .unwrap();
+        send_order(&mut socket, side, quantity).unwrap();
+
+        let accepted_frame = read_report(&mut socket).unwrap();
+        let Report::OrderAccepted { order, .. } =
+            decode(&accepted_frame, client_id, Some(epoch)).unwrap()
+        else {
+            panic!("expected order acceptance");
+        };
+        session
+            .on_frame(&accepted_frame, &mut adapter, &mut book, fixture_trade)
+            .unwrap();
+        clients.push((socket, session, order));
+    }
+
+    let mut match_ids = Vec::new();
+    for ((socket, session, order), (expected_leaves, expected_liquidity)) in clients
+        .iter_mut()
+        .zip([(6, Liquidity::Maker), (0, Liquidity::Taker)])
+    {
+        let frame = read_report(socket).unwrap();
+        let Report::Executed {
+            fill, liquidity, ..
+        } = decode(&frame, order.client_id, Some(order.epoch)).unwrap()
+        else {
+            panic!("expected execution report");
+        };
+
+        assert_eq!(fill.order, *order);
+        assert_eq!(fill.price_ticks, PRICE);
+        assert_eq!(fill.quantity, 4);
+        assert_eq!(liquidity, expected_liquidity);
+        match_ids.push(fill.match_id);
+
+        assert!(!session
+            .on_frame(&frame, &mut adapter, &mut book, fixture_trade)
+            .unwrap()
+            .is_empty());
+        assert_eq!(adapter.remaining(*order), Some(expected_leaves));
+        assert!(session
+            .on_frame(&frame, &mut adapter, &mut book, |_, _, _| {
+                panic!("replayed fill was converted")
+            })
+            .unwrap()
+            .is_empty());
+    }
+
+    assert_ne!(match_ids[0], 0);
+    assert_eq!(match_ids[0], match_ids[1]);
+    assert_eq!(
+        book.position_for(&"TEST".into(), "SELLER")
+            .unwrap()
+            .net_quantity,
+        -4.0
+    );
+    assert_eq!(
+        book.position_for(&"TEST".into(), "BUYER")
+            .unwrap()
+            .net_quantity,
+        4.0
+    );
+    assert_eq!(book.trades().len(), 2);
+}
