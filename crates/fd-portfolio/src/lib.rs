@@ -3,6 +3,7 @@
 
 pub mod aggregate;
 pub mod book;
+pub mod execution;
 pub mod pnl;
 pub mod store;
 
