@@ -1,6 +1,7 @@
 //! Apply decoded venue fills to the portfolio once per execution.
 
 pub mod planck_v4;
+pub mod planck_session;
 
 use crate::{Book, BookError};
 use fd_types::{InstrumentId, PositionEvent, Side, Trade};
