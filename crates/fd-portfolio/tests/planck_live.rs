@@ -96,6 +96,82 @@ fn fixture_trade(order: &AcceptedOrder, fill: FillReport, ns: u64) -> Result<Tra
     })
 }
 
+fn hold_until_venue_stops(
+    clients: &mut [(TcpStream, PlanckSession, fd_portfolio::execution::OrderKey)],
+) -> io::Result<()> {
+    const HEARTBEAT: [u8; 4] = [4, 0, 0x04, 0];
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut closed = [false; 2];
+    let mut frame_offsets = [0; 2];
+    let mut next_heartbeat = Instant::now();
+
+    for (socket, _, _) in clients.iter_mut() {
+        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    }
+
+    while Instant::now() < deadline && closed.contains(&false) {
+        let send_heartbeat = Instant::now() >= next_heartbeat;
+        for (index, (socket, _, _)) in clients.iter_mut().enumerate() {
+            if closed[index] {
+                continue;
+            }
+
+            let mut data = [0; 256];
+            match socket.read(&mut data) {
+                Ok(0) => {
+                    if frame_offsets[index] != 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "Planck closed mid-frame",
+                        ));
+                    }
+                    closed[index] = true;
+                    continue;
+                }
+                Ok(count) => {
+                    for &byte in &data[..count] {
+                        let offset = &mut frame_offsets[index];
+                        if byte != HEARTBEAT[*offset] {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "unexpected Planck report after workload completion",
+                            ));
+                        }
+                        *offset = (*offset + 1) % HEARTBEAT.len();
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+
+            if send_heartbeat {
+                if let Err(error) = socket.write_all(&HEARTBEAT) {
+                    if error.kind() != io::ErrorKind::BrokenPipe {
+                        return Err(error);
+                    }
+                    // A FIN can arrive between the read and write. Let read observe EOF.
+                }
+            }
+        }
+
+        if send_heartbeat {
+            next_heartbeat = Instant::now() + Duration::from_millis(500);
+        }
+    }
+
+    if closed.contains(&false) {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Planck did not close both sessions before the hold deadline",
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires an isolated, fresh Planck v4 process and PLANCK_TEST_ADDR"]
 fn live_two_client_partial_fill() {
@@ -194,4 +270,29 @@ fn live_two_client_partial_fill() {
         4.0
     );
     assert_eq!(book.trades().len(), 2);
+
+    if let Some(ready_path) = std::env::var_os("PLANCK_TEST_READY_FILE") {
+        let seller_order_id = clients[0].2.order_id;
+        let ready_path = std::path::PathBuf::from(ready_path);
+        let mut pending_path = ready_path.as_os_str().to_os_string();
+        pending_path.push(".pending");
+        let pending_path = std::path::PathBuf::from(pending_path);
+
+        assert!(!ready_path.exists(), "readiness file already exists");
+        {
+            let mut ready = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&pending_path)
+                .expect("create pending readiness file");
+            writeln!(
+                ready,
+                "instrument_id,order_id,side,price_ticks,remaining_quantity\n\
+                 1,{seller_order_id},SELL,{PRICE},6"
+            )
+            .expect("write expected book");
+        }
+        std::fs::rename(&pending_path, &ready_path).expect("publish expected book");
+        hold_until_venue_stops(&mut clients).expect("hold both sessions until venue shutdown");
+    }
 }
