@@ -66,7 +66,12 @@ fn login(address: SocketAddr, client_id: u32) -> io::Result<TcpStream> {
     Ok(socket)
 }
 
-fn send_order(socket: &mut TcpStream, side: Side, quantity: u32) -> io::Result<()> {
+fn send_order(
+    socket: &mut TcpStream,
+    side: Side,
+    quantity: u32,
+    client_order_id: u64,
+) -> io::Result<()> {
     let mut request = [0; 32];
     request[..4].copy_from_slice(&[32, 0, 0x10, 0]);
     request[4..6].copy_from_slice(&1_u16.to_le_bytes());
@@ -74,7 +79,7 @@ fn send_order(socket: &mut TcpStream, side: Side, quantity: u32) -> io::Result<(
         Side::Buy => 0,
         Side::Sell => 1,
     };
-    request[8..16].copy_from_slice(&1_u64.to_le_bytes());
+    request[8..16].copy_from_slice(&client_order_id.to_le_bytes());
     request[16..20].copy_from_slice(&PRICE.to_le_bytes());
     request[20..24].copy_from_slice(&quantity.to_le_bytes());
     socket.write_all(&request)
@@ -209,7 +214,7 @@ fn live_two_client_partial_fill() {
                 },
             )
             .unwrap();
-        send_order(&mut socket, side, quantity).unwrap();
+        send_order(&mut socket, side, quantity, 1).unwrap();
 
         let accepted_frame = read_report(&mut socket).unwrap();
         let Report::OrderAccepted { order, .. } =
@@ -293,6 +298,113 @@ fn live_two_client_partial_fill() {
             .expect("write expected book");
         }
         std::fs::rename(&pending_path, &ready_path).expect("publish expected book");
+        if let Some(gate) = std::env::var_os("PLANCK_TEST_FILL_GATE") {
+            let gate = std::path::PathBuf::from(gate);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut heartbeat_at = Instant::now();
+            while !gate.is_file() {
+                assert!(Instant::now() < deadline, "fill gate did not open");
+                if Instant::now() >= heartbeat_at {
+                    for (socket, _, _) in &mut clients {
+                        socket.write_all(&[4, 0, 0x04, 0]).unwrap();
+                    }
+                    heartbeat_at = Instant::now() + Duration::from_millis(500);
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+
+            let (socket, session, order) = &mut clients[1];
+            session
+                .register_intent(
+                    2,
+                    AcceptedOrder {
+                        instrument: "TEST".into(),
+                        book: "BUYER".into(),
+                        side: Side::Buy,
+                        quantity: 2,
+                    },
+                )
+                .unwrap();
+            send_order(socket, Side::Buy, 2, 2).unwrap();
+
+            let frame = read_report(socket).unwrap();
+            let Report::OrderAccepted {
+                client_order_id: 2,
+                order: new_order,
+                ..
+            } = decode(&frame, order.client_id, Some(order.epoch)).unwrap()
+            else {
+                panic!("expected acceptance for the second buy");
+            };
+            session
+                .on_frame(&frame, &mut adapter, &mut book, fixture_trade)
+                .unwrap();
+            *order = new_order;
+
+            let mut new_match = None;
+            for ((socket, session, order), (leaves, expected_liquidity)) in clients
+                .iter_mut()
+                .zip([(4, Liquidity::Maker), (0, Liquidity::Taker)])
+            {
+                let frame = read_report(socket).unwrap();
+                let Report::Executed {
+                    fill, liquidity, ..
+                } = decode(&frame, order.client_id, Some(order.epoch)).unwrap()
+                else {
+                    panic!("expected the second execution report");
+                };
+                assert_eq!(fill.order, *order);
+                assert_eq!(fill.quantity, 2);
+                assert_eq!(fill.leaves, leaves);
+                assert_eq!(fill.price_ticks, PRICE);
+                assert_eq!(liquidity, expected_liquidity);
+                assert_ne!(fill.match_id, 0);
+                assert_ne!(fill.match_id, match_ids[0]);
+                assert_eq!(*new_match.get_or_insert(fill.match_id), fill.match_id);
+
+                assert!(!session
+                    .on_frame(&frame, &mut adapter, &mut book, fixture_trade)
+                    .unwrap()
+                    .is_empty());
+                assert!(session
+                    .on_frame(&frame, &mut adapter, &mut book, |_, _, _| {
+                        panic!("replayed second fill was converted")
+                    })
+                    .unwrap()
+                    .is_empty());
+                assert_eq!(adapter.remaining(*order), Some(leaves));
+            }
+
+            assert_eq!(
+                book.position_for(&"TEST".into(), "SELLER")
+                    .unwrap()
+                    .net_quantity,
+                -6.0
+            );
+            assert_eq!(
+                book.position_for(&"TEST".into(), "BUYER")
+                    .unwrap()
+                    .net_quantity,
+                6.0
+            );
+            assert_eq!(book.trades().len(), 4);
+
+            let final_path = gate.with_extension("csv");
+            let pending_path = final_path.with_extension("pending");
+            {
+                let mut output = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&pending_path)
+                    .unwrap();
+                writeln!(
+                    output,
+                    "instrument_id,order_id,side,price_ticks,remaining_quantity\n1,{seller_order_id},SELL,{PRICE},4"
+                ).unwrap();
+            }
+            std::fs::rename(pending_path, final_path).unwrap();
+        }
+
         hold_until_venue_stops(&mut clients).expect("hold both sessions until venue shutdown");
     }
 }
