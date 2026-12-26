@@ -21,6 +21,9 @@ fd-ui        = { path = "crates/fd-ui" }
 fq-core  = { path = "../ferrumquant/crates/fq-core" }
 fq-rates = { path = "../ferrumquant/crates/fq-rates" }
 
+# Read-only crypto ledger inspection: riskrt checked out next to this repo.
+riskrt-crypto = { path = "../riskrt/crates/riskrt-crypto" }
+
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
 chrono      = { version = "0.4", features = ["serde"] }

@@ -1,0 +1,308 @@
+//! What a ledger source reports: where data came from and the recorded rows.
+
+use crate::Amount;
+use std::fmt;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+/// Paper and live data are never shown together. A frame has exactly one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Environment {
+    Paper,
+    Live,
+}
+
+impl Environment {
+    /// Upper-case label for banners and titles.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Paper => "PAPER",
+            Self::Live => "LIVE",
+        }
+    }
+
+    /// Lower-case word used on the command line and in the snapshot marker.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Paper => "paper",
+            Self::Live => "live",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "paper" => Some(Self::Paper),
+            "live" => Some(Self::Live),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Environment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// The kind of artifact a source was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// riskrt's coordinated paper journal, read with riskrt's own
+    /// read-only inspection.
+    RiskrtPaperJournal,
+}
+
+impl Origin {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RiskrtPaperJournal => "riskrt paper journal",
+        }
+    }
+}
+
+/// The account a source belongs to, exactly as its owner recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scope {
+    pub venue: String,
+    pub account_id: String,
+    pub portfolio_id: String,
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} / {} / {}",
+            self.venue, self.account_id, self.portfolio_id
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceState {
+    /// Read and validated by its owner's reader. Its rows are in the frame.
+    Loaded,
+    /// Read correctly but not shown, for example a paper journal in live mode.
+    Refused(String),
+    /// Could not be read or failed its owner's validation. No rows are shown.
+    Unreadable(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    Fresh,
+    Stale,
+    /// No usable modification time, or one that lies in the future.
+    Unknown,
+}
+
+/// One artifact found in the snapshot, whether or not it could be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceReport {
+    pub origin: Origin,
+    pub path: PathBuf,
+    pub state: SourceState,
+    pub scope: Option<Scope>,
+    /// Last journal sequence the owner recorded.
+    pub sequence: Option<u64>,
+    /// The owner's own event clock, exactly as recorded. Paper runs can use
+    /// a synthetic clock, so this is shown as is and never used for age.
+    pub journal_clock: Option<u64>,
+    /// When the snapshot copy was last written. Age is measured from here.
+    pub modified: Option<SystemTime>,
+}
+
+impl SourceReport {
+    pub fn age(&self, now: SystemTime) -> Option<Duration> {
+        now.duration_since(self.modified?).ok()
+    }
+
+    pub fn freshness(&self, now: SystemTime, max_age: Duration) -> Freshness {
+        match self.age(now) {
+            Some(age) if age <= max_age => Freshness::Fresh,
+            Some(_) => Freshness::Stale,
+            None => Freshness::Unknown,
+        }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.state == SourceState::Loaded
+    }
+}
+
+/// A condition the owner recorded that needs attention, such as a halt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alert {
+    pub source: usize,
+    pub text: String,
+}
+
+/// Cash in one currency. `available` is the owner's figure, not a
+/// subtraction done here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BalanceRow {
+    pub source: usize,
+    pub currency: String,
+    pub total: Amount,
+    pub held: Amount,
+    pub available: Amount,
+}
+
+/// Inventory of one product in base units. No price and no value: marking
+/// a position is a risk calculation and belongs to riskrt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionRow {
+    pub source: usize,
+    pub product: String,
+    pub total: Amount,
+    pub held: Amount,
+    pub available: Amount,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductAmount {
+    pub product: String,
+    pub amount: Amount,
+}
+
+/// Resources reserved for one order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldRow {
+    pub source: usize,
+    pub client_order_id: String,
+    /// Remaining quantity in lots, as recorded. The read-only view does not
+    /// say which product a buy order is for, so this is not converted.
+    pub remaining_lots: u64,
+    pub held_quote: Amount,
+    pub quote_currency: String,
+    /// Inventory held for a sell order, when there is any.
+    pub held_base: Option<ProductAmount>,
+}
+
+/// An order the owner still treats as open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderRow {
+    pub source: usize,
+    pub client_order_id: String,
+    pub remaining_lots: u64,
+    /// What "open" means for this source, in plain words.
+    pub status: String,
+}
+
+/// One recorded execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FillRow {
+    pub source: usize,
+    pub execution_id: String,
+    pub client_order_id: String,
+    pub product: String,
+    pub side: String,
+    pub base: Amount,
+    pub price: Amount,
+    pub gross_quote: Amount,
+    pub fee: Amount,
+    /// `None` when the owner did not establish the fee currency.
+    pub fee_currency: Option<String>,
+    /// Execution time exactly as recorded.
+    pub executed_at: String,
+}
+
+/// A view's contents, or a plain statement that no source provides them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Section<T> {
+    Rows(Vec<T>),
+    Unavailable(String),
+}
+
+impl<T> Section<T> {
+    pub fn rows(&self) -> &[T] {
+        match self {
+            Self::Rows(rows) => rows,
+            Self::Unavailable(_) => &[],
+        }
+    }
+}
+
+/// Everything the ledger views render from, for one environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LedgerFrame {
+    pub environment: Environment,
+    pub read_at: SystemTime,
+    /// Reasons the snapshot as a whole could not be used or is incomplete.
+    pub problems: Vec<String>,
+    pub sources: Vec<SourceReport>,
+    pub alerts: Vec<Alert>,
+    pub balances: Vec<BalanceRow>,
+    pub positions: Vec<PositionRow>,
+    pub holds: Vec<HoldRow>,
+    pub orders: Vec<OrderRow>,
+    pub fills: Section<FillRow>,
+}
+
+impl LedgerFrame {
+    pub fn empty(environment: Environment, read_at: SystemTime) -> Self {
+        Self {
+            environment,
+            read_at,
+            problems: Vec::new(),
+            sources: Vec::new(),
+            alerts: Vec::new(),
+            balances: Vec::new(),
+            positions: Vec::new(),
+            holds: Vec::new(),
+            orders: Vec::new(),
+            fills: Section::Unavailable("no source provides fills yet".to_owned()),
+        }
+    }
+
+    pub fn loaded_sources(&self) -> usize {
+        self.sources.iter().filter(|s| s.is_loaded()).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    fn report(modified: Option<SystemTime>) -> SourceReport {
+        SourceReport {
+            origin: Origin::RiskrtPaperJournal,
+            path: PathBuf::from("riskrt.paper"),
+            state: SourceState::Loaded,
+            scope: None,
+            sequence: Some(1),
+            journal_clock: Some(1004),
+            modified,
+        }
+    }
+
+    #[test]
+    fn age_is_measured_from_the_snapshot_copy_not_the_journal_clock() {
+        let written = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let now = written + Duration::from_secs(90);
+        let r = report(Some(written));
+        assert_eq!(r.age(now), Some(Duration::from_secs(90)));
+        assert_eq!(r.freshness(now, Duration::from_secs(120)), Freshness::Fresh);
+        assert_eq!(r.freshness(now, Duration::from_secs(60)), Freshness::Stale);
+    }
+
+    #[test]
+    fn missing_or_future_times_are_unknown_never_fresh() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let limit = Duration::from_secs(120);
+        assert_eq!(report(None).freshness(now, limit), Freshness::Unknown);
+        let future = report(Some(now + Duration::from_secs(5)));
+        assert_eq!(future.age(now), None);
+        assert_eq!(future.freshness(now, limit), Freshness::Unknown);
+    }
+
+    #[test]
+    fn environment_words_round_trip() {
+        for env in [Environment::Paper, Environment::Live] {
+            assert_eq!(Environment::parse(env.word()), Some(env));
+        }
+        assert_eq!(Environment::parse("PAPER"), None);
+        assert_eq!(Environment::parse(""), None);
+    }
+}

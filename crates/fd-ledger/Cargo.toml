@@ -1,0 +1,10 @@
+[package]
+name = "fd-ledger"
+description = "Read-only view of crypto ledger state recorded by riskrt and pauli"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+license.workspace = true
+
+[dependencies]
+riskrt-crypto.workspace = true
