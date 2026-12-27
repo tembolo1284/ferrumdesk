@@ -53,6 +53,13 @@ moment pauli finished reading the venue. If the watcher stops, the rows turn
 STALE after `--max-age-secs` (default 120). A wallet pauli could not read is
 raised as an alert and its balance is not shown.
 
+Add `--marks BTC-USD,ETH-USD,SOL-USD` to that pauli command to publish
+prices as well. They appear on the Marks tab as bid and ask from the venue's
+public top of book. Each mark has its own age, measured from the earlier of
+the venue's book time and pauli's request. A product pauli could not price
+is listed with the reason. Marks are reference prices: the desk computes no
+mid, spread or value from them.
+
 ### Paper journals from riskrt
 
 Copy riskrt paper journals into a snapshot with:
@@ -72,17 +79,17 @@ To see the window without any run of your own:
     cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-paper --env paper
     cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-observation --env paper
 
-The second holds pauli's fictional observation. It is labelled fictional and
-is refused in live mode.
+The second holds pauli's fictional observation and fictional marks. Both are
+labelled fictional and are refused in live mode.
 
 ### Views and limits
 
-Views: balances, positions, holds, working orders, fills and sources. Every
-row names its source and its age. Missing, refused and unreadable sources
+Views: balances, positions, marks, holds, working orders, fills and sources.
+Every row names its source and its age. Missing, refused and unreadable sources
 are listed with the reason.
 
-A cell shows cash to two decimals and a quantity to at most eight. Digits
-past that are cut, never rounded. The cut is marked with an ellipsis and
+A cell shows cash to two decimals, and a quantity or a price to at most
+eight. Digits past that are cut, never rounded. The cut is marked with an ellipsis and
 hovering the amount shows every digit.
 
 What it does not show yet:
@@ -91,7 +98,8 @@ What it does not show yet:
   carries wallet totals only, and the Holds and Working orders views say so
   instead of reporting that there are none.
 - Paper fills. riskrt does not expose them to read-only inspection.
-- Prices, values, P&L or risk numbers.
+- Values, P&L or risk numbers. Marks are shown, but nothing is computed
+  from them.
 - Venues other than Coinbase spot.
 
 `cargo run -p fd-ledger --example ledger_dump -- <dir> --env paper|live`

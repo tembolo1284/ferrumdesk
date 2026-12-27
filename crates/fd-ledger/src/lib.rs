@@ -15,14 +15,15 @@
 mod amount;
 mod model;
 mod pauli;
+mod pauli_marks;
 mod riskrt;
 mod snapshot;
 mod source;
 
 pub use amount::{Amount, MAX_SCALE};
 pub use model::{
-    Alert, BalanceRow, Environment, FillRow, Freshness, HoldRow, LedgerFrame, OrderRow, Origin,
-    PositionRow, ProductAmount, Scope, Section, SourceReport, SourceState,
+    Alert, BalanceRow, Environment, FillRow, Freshness, HoldRow, LedgerFrame, MarkRow, MissingMark,
+    OrderRow, Origin, PositionRow, ProductAmount, Scope, Section, SourceReport, SourceState,
 };
 pub use snapshot::{SnapshotDir, MARKER_FILE, MARKER_PREFIX};
 pub use source::LedgerSource;

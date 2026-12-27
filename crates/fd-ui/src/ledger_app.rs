@@ -201,6 +201,7 @@ impl LedgerApp {
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             LedgerTab::Balances => ledger::balances(ui, &view),
             LedgerTab::Positions => ledger::positions(ui, &view),
+            LedgerTab::Marks => ledger::marks(ui, &view),
             LedgerTab::Holds => ledger::holds(ui, &view),
             LedgerTab::Orders => ledger::orders(ui, &view),
             LedgerTab::Fills => ledger::fills(ui, &view),
@@ -481,6 +482,147 @@ mod tests {
 
         app.shutdown();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Add live marks, read `age` ago, to a live snapshot. They are the
+    /// fixture's fictional prices unless `edit` changes them.
+    fn add_live_marks(root: &Path, age: Duration, edit: impl FnOnce(&mut serde_json::Value)) {
+        use sha2::{Digest, Sha256};
+
+        let text = std::fs::read_to_string(observation_fixture().join("pauli/coinbase-marks.json"))
+            .unwrap();
+        let mut body = serde_json::from_str::<serde_json::Value>(&text).unwrap()["body"].clone();
+        let end = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .saturating_sub(age)
+            .as_millis() as u64;
+        body["environment"] = "live".into();
+        body["observed_start_ms"] = (end - 300).into();
+        body["observed_end_ms"] = end.into();
+        for mark in body["marks"].as_array_mut().unwrap() {
+            mark["venue_time_ms"] = (end - 250).into();
+            mark["requested_at_ms"] = (end - 200).into();
+            mark["received_at_ms"] = (end - 100).into();
+        }
+        edit(&mut body);
+        let document = serde_json::json!({
+            "schema": "pauli.desk-marks.v1",
+            "body_sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
+            "body": body,
+        });
+        std::fs::write(
+            root.join("pauli/coinbase-marks.json"),
+            serde_json::to_vec_pretty(&document).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn live_marks_draw_on_their_own_tab_with_source_and_age() {
+        let root = live_snapshot("marks", Duration::from_secs(5));
+        add_live_marks(&root, Duration::from_secs(5), |body| {
+            // Shapes from a real read: the venue drops trailing zeros.
+            body["marks"][0]["bid"] = "49280.79".into();
+            body["marks"][0]["ask"] = "49280.8".into();
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        for tab in LedgerTab::ALL {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "LIVE"), "{tab:?} lost the banner");
+            assert!(shows(&texts, "2 of 2 sources loaded"), "{tab:?}");
+            assert!(!shows(&texts, "PROBLEM"), "{tab:?}: {texts:?}");
+            assert!(!shows(&texts, "STALE"), "{tab:?}: {texts:?}");
+            assert!(!shows(&texts, "fictional"), "{tab:?}");
+        }
+
+        let marks = painted(&ctx, &mut app, LedgerTab::Marks);
+        for expected in [
+            "BTC-USD",
+            "49,280.79",
+            "49,280.80",
+            "ETH-USD",
+            "4,000.00",
+            "4,000.01",
+            "SOL-USD",
+            "200.01",
+            "pauli public marks",
+            "Age",
+            "Reference prices, not execution prices",
+        ] {
+            assert!(shows(&marks, expected), "marks miss {expected}: {marks:?}");
+        }
+        assert!(!shows(&marks, "No price for"));
+
+        // Marks record no account. They add no row elsewhere, and the
+        // order views do not blame them for the missing orders.
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        assert!(!shows(&balances, "49,280"));
+        for tab in [LedgerTab::Holds, LedgerTab::Orders] {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "are not available from #0"), "{tab:?}");
+            assert!(!shows(&texts, "are not available from #1"), "{tab:?}");
+        }
+        let sources = painted(&ctx, &mut app, LedgerTab::Sources);
+        assert!(shows(&sources, "3 products asked for"));
+        assert!(shows(&sources, "public market data"));
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_and_missing_marks_are_stated_on_the_marks_tab() {
+        let root = live_snapshot("marks-stale", Duration::from_secs(5));
+        add_live_marks(&root, Duration::from_secs(600), |body| {
+            body["marks"].as_array_mut().unwrap().remove(0);
+            body["unavailable"] = serde_json::json!([
+                {"product": "BTC-USD", "reason": "public book request failed"},
+            ]);
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let marks = painted(&ctx, &mut app, LedgerTab::Marks);
+        assert!(shows(&marks, "STALE"), "{marks:?}");
+        assert!(shows(
+            &marks,
+            "No price for BTC-USD: public book request failed"
+        ));
+        assert!(shows(&marks, "ETH-USD"));
+        assert!(!shows(&marks, "100,000"), "a missing price is shown");
+
+        // Fresh balances are not called stale because the marks are.
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        assert!(!shows(&balances, "STALE"), "{balances:?}");
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_without_marks_says_so_and_fixture_marks_stay_paper() {
+        let root = live_snapshot("marks-none", Duration::from_secs(5));
+        let (ctx, mut bare) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+        let marks = painted(&ctx, &mut bare, LedgerTab::Marks);
+        assert!(shows(&marks, "No marks in this snapshot"));
+        assert!(shows(&marks, "--marks"));
+        bare.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+
+        let (ctx, mut paper) = app(observation_fixture(), Environment::Paper);
+        let marks = painted(&ctx, &mut paper, LedgerTab::Marks);
+        assert!(shows(&marks, "PAPER"));
+        assert!(shows(&marks, "100,000.00"));
+        assert!(shows(&marks, "100,000.01"));
+        assert!(shows(&marks, "pauli fixture marks (fictional)"));
+        paper.shutdown();
+
+        let (ctx, mut live) = app(observation_fixture(), Environment::Live);
+        let marks = painted(&ctx, &mut live, LedgerTab::Marks);
+        assert!(shows(&marks, "PROBLEM"));
+        assert!(!shows(&marks, "100,000"));
+        live.shutdown();
     }
 
     #[test]

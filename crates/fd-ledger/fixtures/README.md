@@ -17,18 +17,18 @@ taken from the riskrt tree on 2026-12-26. riskrt wrote them.
 
 ## snapshot-observation
 
-One pauli observation, a byte-for-byte copy of
-`pauli/crates/pauli-submit/fixtures/desk-observation-v1.json` at pauli
-commit `762db2d`. pauli's `desk_observation fixture` action wrote it. Its
-values are fictional and its environment is `fixture`, so the desk shows it
-as paper and refuses it in live mode.
+Two pauli files, byte-for-byte copies of pauli's own fixtures at pauli
+commit `ba40c91`. pauli's `desk_observation fixture --marks` action wrote
+them. Their values are fictional and their environment is `fixture`, so the
+desk shows them as paper and refuses them in live mode.
 
-| Fixture | Copied from |
+| Fixture | Copied from, under `pauli/crates/pauli-submit/fixtures/` |
 | --- | --- |
-| `pauli/coinbase-accounts.json` | `pauli/crates/pauli-submit/fixtures/desk-observation-v1.json` |
+| `pauli/coinbase-accounts.json` | `desk-observation-v1.json` |
+| `pauli/coinbase-marks.json` | `desk-marks-v1.json` |
 
-No live observation is kept here. Tests that need one build it at run time
-from the fictional values.
+No live file is kept here. Tests that need one build it at run time from the
+fictional values.
 
 ## Digests
 

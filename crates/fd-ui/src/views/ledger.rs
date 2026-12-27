@@ -11,7 +11,7 @@ use crate::theme::{DOWN, MUTED};
 use crate::widgets::num_cell;
 use egui::{Color32, RichText};
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
-use fd_ledger::{Amount, Freshness, LedgerFrame, Section, SourceReport, SourceState};
+use fd_ledger::{Amount, Freshness, LedgerFrame, MarkRow, Section, SourceReport, SourceState};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -28,6 +28,7 @@ const CUT: char = '\u{2026}';
 pub enum LedgerTab {
     Balances,
     Positions,
+    Marks,
     Holds,
     Orders,
     Fills,
@@ -35,9 +36,10 @@ pub enum LedgerTab {
 }
 
 impl LedgerTab {
-    pub const ALL: [LedgerTab; 6] = [
+    pub const ALL: [LedgerTab; 7] = [
         LedgerTab::Balances,
         LedgerTab::Positions,
+        LedgerTab::Marks,
         LedgerTab::Holds,
         LedgerTab::Orders,
         LedgerTab::Fills,
@@ -48,6 +50,7 @@ impl LedgerTab {
         match self {
             LedgerTab::Balances => "Balances",
             LedgerTab::Positions => "Positions",
+            LedgerTab::Marks => "Marks",
             LedgerTab::Holds => "Holds",
             LedgerTab::Orders => "Working orders",
             LedgerTab::Fills => "Fills",
@@ -155,6 +158,11 @@ fn quantity(amount: Amount) -> Shown {
     shown(amount, amount.scale().min(QUANTITY_PLACES))
 }
 
+/// A price: at least two decimals and at most eight.
+fn price(amount: Amount) -> Shown {
+    shown(amount, amount.scale().clamp(CASH_PLACES, QUANTITY_PLACES))
+}
+
 /// Right-aligned amount with optional text before and after it. An amount
 /// that was cut shows every digit on hover. One that was not gets a blank
 /// in place of the mark, so decimal points line up down a column.
@@ -236,6 +244,16 @@ impl LedgerView<'_> {
         }
     }
 
+    /// A mark's own age, and whether it is stale. Every mark carries its
+    /// own clock, so one stale price never hides behind a fresh file.
+    fn mark_age(&self, mark: &MarkRow) -> (String, Color32) {
+        match (mark.age(self.now), mark.freshness(self.now, self.max_age)) {
+            (Some(age), Freshness::Fresh) => (age_text(age), MUTED),
+            (Some(age), _) => (format!("{} STALE", age_text(age)), DOWN),
+            (None, _) => ("unknown".to_owned(), DOWN),
+        }
+    }
+
     /// The two trailing cells every data row carries: source and data age.
     fn provenance(&self, row: &mut TableRow, index: usize) {
         cell_colored(row, self.source_label(index), Some(MUTED));
@@ -249,7 +267,8 @@ impl LedgerView<'_> {
     fn order_coverage(&self, ui: &mut egui::Ui, what: &str) -> bool {
         let mut totals_only = 0;
         for (index, source) in self.frame.sources.iter().enumerate() {
-            if source.is_loaded() && !source.origin.has_order_detail() {
+            let origin = source.origin;
+            if source.is_loaded() && origin.is_ledger() && !origin.has_order_detail() {
                 totals_only += 1;
                 ui.colored_label(
                     DOWN,
@@ -261,12 +280,12 @@ impl LedgerView<'_> {
                 );
             }
         }
-        totals_only > 0 && totals_only == self.frame.loaded_sources()
+        totals_only > 0 && totals_only == self.frame.loaded_ledger_sources()
     }
 
     /// Said plainly when a view has nothing to show, and why.
     fn nothing(&self, ui: &mut egui::Ui, what: &str) {
-        if self.frame.loaded_sources() == 0 {
+        if self.frame.loaded_ledger_sources() == 0 {
             ui.colored_label(
                 DOWN,
                 format!("No data. No source is loaded, so {what} are unknown. See Sources."),
@@ -366,6 +385,63 @@ pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
                 amount_cell(&mut row, "", &quantity(line.held), "", Some(MUTED));
                 amount_cell(&mut row, "", &quantity(line.available), "", None);
                 view.provenance(&mut row, line.source);
+            });
+        }
+    });
+}
+
+pub fn marks(ui: &mut egui::Ui, view: &LedgerView<'_>) {
+    let frame = view.frame;
+    if frame.marks.is_empty() && frame.missing_marks.is_empty() {
+        ui.colored_label(
+            DOWN,
+            "No marks in this snapshot. pauli publishes them when its observation \
+             is started with --marks.",
+        );
+        return;
+    }
+    ui.colored_label(
+        MUTED,
+        "Public top of book. Reference prices, not execution prices. \
+         No value is computed from them here.",
+    );
+    for missing in &frame.missing_marks {
+        ui.colored_label(
+            DOWN,
+            format!(
+                "No price for {}: {}. Asked for by {}.",
+                missing.product,
+                missing.reason,
+                view.source_label(missing.source)
+            ),
+        );
+    }
+    if frame.marks.is_empty() {
+        return;
+    }
+    cut_note(
+        ui,
+        frame
+            .marks
+            .iter()
+            .any(|line| price(line.bid).cut || price(line.ask).cut),
+    );
+    let columns = [
+        ("Product", 110.0),
+        ("Bid", 150.0),
+        ("Ask", 150.0),
+        ("Source", 410.0),
+        ("Age", 150.0),
+    ];
+    table(ui, &columns, |mut body| {
+        for line in &frame.marks {
+            body.row(ROW, |mut row| {
+                cell(&mut row, line.product.as_str());
+                amount_cell(&mut row, "", &price(line.bid), "", None);
+                amount_cell(&mut row, "", &price(line.ask), "", None);
+                cell_colored(&mut row, view.source_label(line.source), Some(MUTED));
+                let (text, color) = view.mark_age(line);
+                cell_colored(&mut row, text, Some(color));
             });
         }
     });
@@ -551,8 +627,9 @@ pub fn sources(ui: &mut egui::Ui, view: &LedgerView<'_>) {
     ui.colored_label(
         MUTED,
         "Age runs from when a journal copy was written, or from when pauli finished reading \
-         the venue. Owner clock is the owner's own time as recorded. A journal's can be \
-         synthetic in paper runs, an observation's is Unix milliseconds.",
+         the venue. Each mark on the Marks tab has its own age. Owner clock is the owner's \
+         own time as recorded. A journal's can be synthetic in paper runs, pauli's is Unix \
+         milliseconds.",
     );
 }
 
@@ -634,6 +711,22 @@ mod tests {
         assert_eq!(fine.text, "0.12345678\u{2026}");
         assert!(fine.cut);
         assert_eq!(fine.exact, "0.123456789012345678");
+    }
+
+    #[test]
+    fn prices_show_between_two_and_eight_decimals() {
+        let whole = price(amount(60, 0));
+        assert_eq!((whole.text.as_str(), whole.cut), ("60.00", false));
+
+        let cents = price(amount(4_928_080, 2));
+        assert_eq!((cents.text.as_str(), cents.cut), ("49,280.80", false));
+
+        let small = price(amount(1_234, 8));
+        assert_eq!((small.text.as_str(), small.cut), ("0.00001234", false));
+
+        let fine = price(amount(123_456_789_012, 12));
+        assert_eq!(fine.text, "0.12345678\u{2026}");
+        assert_eq!(fine.exact, "0.123456789012");
     }
 
     #[test]

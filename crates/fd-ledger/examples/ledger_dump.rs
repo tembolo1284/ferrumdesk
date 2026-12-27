@@ -128,11 +128,14 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
 
     if counts_only {
         println!(
-            "\nROWS  {} balances, {} positions, {} holds, {} working orders. Amounts not printed.",
+            "\nROWS  {} balances, {} positions, {} holds, {} working orders, {} marks, \
+             {} products without a price. Amounts not printed.",
             frame.balances.len(),
             frame.positions.len(),
             frame.holds.len(),
-            frame.orders.len()
+            frame.orders.len(),
+            frame.marks.len(),
+            frame.missing_marks.len()
         );
         return;
     }
@@ -163,14 +166,42 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
         println!("  no data");
     }
 
+    println!("\nMARKS (public top of book, reference prices)");
+    for row in &frame.marks {
+        let age = match (
+            row.age(frame.read_at),
+            row.freshness(frame.read_at, max_age),
+        ) {
+            (Some(age), Freshness::Fresh) => format!("observed {} ago", age_text(age)),
+            (Some(age), _) => format!("observed {} ago, STALE", age_text(age)),
+            (None, _) => "age unknown".to_owned(),
+        };
+        println!(
+            "  #{} {}  bid {}  ask {}  {age}",
+            row.source, row.product, row.bid, row.ask
+        );
+    }
+    for row in &frame.missing_marks {
+        println!(
+            "  #{} {}  no price: {}",
+            row.source, row.product, row.reason
+        );
+    }
+    if frame.marks.is_empty() && frame.missing_marks.is_empty() {
+        println!("  not in this snapshot");
+    }
+
     let totals_only: Vec<usize> = frame
         .sources
         .iter()
         .enumerate()
-        .filter(|(_, source)| source.is_loaded() && !source.origin.has_order_detail())
+        .filter(|(_, source)| {
+            source.is_loaded() && source.origin.is_ledger() && !source.origin.has_order_detail()
+        })
         .map(|(index, _)| index)
         .collect();
-    let orders_unknown = !totals_only.is_empty() && totals_only.len() == frame.loaded_sources();
+    let orders_unknown =
+        !totals_only.is_empty() && totals_only.len() == frame.loaded_ledger_sources();
     let no_orders = if orders_unknown {
         "  not available: the loaded sources carry wallet totals only"
     } else {

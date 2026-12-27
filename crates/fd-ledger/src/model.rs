@@ -54,6 +54,10 @@ pub enum Origin {
     PauliObservation,
     /// pauli's fictional observation fixture. Never shown as live.
     PauliFixture,
+    /// pauli's public top-of-book marks for a live venue.
+    PauliMarks,
+    /// pauli's fictional marks fixture. Never shown as live.
+    PauliMarksFixture,
 }
 
 impl Origin {
@@ -62,6 +66,8 @@ impl Origin {
             Self::RiskrtPaperJournal => "riskrt paper journal",
             Self::PauliObservation => "pauli view-only observation",
             Self::PauliFixture => "pauli fixture observation (fictional)",
+            Self::PauliMarks => "pauli public marks",
+            Self::PauliMarksFixture => "pauli fixture marks (fictional)",
         }
     }
 
@@ -69,7 +75,19 @@ impl Origin {
     pub const fn age_word(self) -> &'static str {
         match self {
             Self::RiskrtPaperJournal => "copied",
-            Self::PauliObservation | Self::PauliFixture => "observed",
+            Self::PauliObservation
+            | Self::PauliFixture
+            | Self::PauliMarks
+            | Self::PauliMarksFixture => "observed",
+        }
+    }
+
+    /// Whether the source records an account: balances, positions, holds
+    /// or orders. Marks are market data and record no account.
+    pub const fn is_ledger(self) -> bool {
+        match self {
+            Self::RiskrtPaperJournal | Self::PauliObservation | Self::PauliFixture => true,
+            Self::PauliMarks | Self::PauliMarksFixture => false,
         }
     }
 
@@ -79,7 +97,10 @@ impl Origin {
     pub const fn has_order_detail(self) -> bool {
         match self {
             Self::RiskrtPaperJournal => true,
-            Self::PauliObservation | Self::PauliFixture => false,
+            Self::PauliObservation
+            | Self::PauliFixture
+            | Self::PauliMarks
+            | Self::PauliMarksFixture => false,
         }
     }
 }
@@ -238,6 +259,42 @@ pub struct FillRow {
     pub executed_at: String,
 }
 
+/// A reference price for one product, as its owner observed it. It is not
+/// an execution price, and no value is computed from it here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkRow {
+    pub source: usize,
+    pub product: String,
+    pub bid: Amount,
+    pub ask: Amount,
+    /// The moment the price is known to be from: the earlier of the
+    /// venue's book time and the owner's request time. Each mark ages on
+    /// its own, whatever the age of the file it came in.
+    pub as_of: Option<SystemTime>,
+}
+
+impl MarkRow {
+    pub fn age(&self, now: SystemTime) -> Option<Duration> {
+        now.duration_since(self.as_of?).ok()
+    }
+
+    pub fn freshness(&self, now: SystemTime, max_age: Duration) -> Freshness {
+        match self.age(now) {
+            Some(age) if age <= max_age => Freshness::Fresh,
+            Some(_) => Freshness::Stale,
+            None => Freshness::Unknown,
+        }
+    }
+}
+
+/// A product whose price the owner asked for and could not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingMark {
+    pub source: usize,
+    pub product: String,
+    pub reason: String,
+}
+
 /// A view's contents, or a plain statement that no source provides them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Section<T> {
@@ -268,6 +325,8 @@ pub struct LedgerFrame {
     pub holds: Vec<HoldRow>,
     pub orders: Vec<OrderRow>,
     pub fills: Section<FillRow>,
+    pub marks: Vec<MarkRow>,
+    pub missing_marks: Vec<MissingMark>,
 }
 
 impl LedgerFrame {
@@ -283,11 +342,21 @@ impl LedgerFrame {
             holds: Vec::new(),
             orders: Vec::new(),
             fills: Section::Unavailable("no source provides fills yet".to_owned()),
+            marks: Vec::new(),
+            missing_marks: Vec::new(),
         }
     }
 
     pub fn loaded_sources(&self) -> usize {
         self.sources.iter().filter(|s| s.is_loaded()).count()
+    }
+
+    /// Loaded sources that record an account. Marks do not count.
+    pub fn loaded_ledger_sources(&self) -> usize {
+        self.sources
+            .iter()
+            .filter(|s| s.is_loaded() && s.origin.is_ledger())
+            .count()
     }
 }
 

@@ -85,7 +85,10 @@ fn pauli_fixture_is_shown_as_fictional_paper_data() {
     let frame = read(&fixture(), Environment::Paper);
 
     assert!(frame.problems.is_empty(), "{:?}", frame.problems);
-    assert_eq!(frame.sources.len(), 1);
+    // The fixture snapshot also holds pauli's fictional marks, which are
+    // covered in tests/marks.rs. Balances come first.
+    assert_eq!(frame.sources.len(), 2);
+    assert_eq!(frame.loaded_ledger_sources(), 1);
     let source = &frame.sources[0];
     assert_eq!(source.state, SourceState::Loaded);
     assert_eq!(source.origin, Origin::PauliFixture);

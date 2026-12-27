@@ -1,5 +1,8 @@
 //! pauli's view-only account observation, schema `pauli.desk-observation.v1`.
 //!
+//! This module also opens every pauli file: it checks the envelope and the
+//! checksum, then hands marks to [`crate::pauli_marks`].
+//!
 //! pauli reads the venue with a View-only key and publishes the latest wallet
 //! balances as one JSON file. Every amount shown comes from pauli's decimal
 //! text. Trailing zeros are dropped and no digit is changed.
@@ -12,6 +15,7 @@ use crate::model::{
     Alert, BalanceRow, Environment, LedgerFrame, Origin, PositionRow, Scope, SourceReport,
     SourceState,
 };
+use crate::pauli_marks::{self, Marks};
 use crate::Amount;
 use serde::Deserialize;
 use serde_json::Value;
@@ -21,7 +25,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
-/// Every file with this extension in a snapshot must be an observation.
+/// Every file with this extension in a snapshot must be a pauli file.
 pub(crate) const EXTENSION: &str = "json";
 
 const SCHEMA: &str = "pauli.desk-observation.v1";
@@ -99,7 +103,13 @@ struct Observation {
     positions: Vec<Row>,
 }
 
-/// Read one observation file and add it to the frame. The file is shown
+/// What a pauli file turned out to hold.
+enum Artifact {
+    Observation(Observation),
+    Marks(Marks),
+}
+
+/// Read one pauli file and add it to the frame. The file is shown
 /// completely or not at all.
 pub(crate) fn load(path: &Path, frame: &mut LedgerFrame) {
     let source = frame.sources.len();
@@ -114,15 +124,22 @@ pub(crate) fn load(path: &Path, frame: &mut LedgerFrame) {
         detail: None,
     };
 
-    let observation = match read(path).and_then(|bytes| parse(&bytes)) {
-        Ok(observation) => observation,
+    match read(path).and_then(|bytes| open(&bytes)) {
+        Ok(Artifact::Observation(observation)) => apply(observation, source, report, frame),
+        Ok(Artifact::Marks(marks)) => pauli_marks::apply(marks, source, report, frame),
         Err(reason) => {
             report.state = SourceState::Unreadable(reason);
             frame.sources.push(report);
-            return;
         }
-    };
+    }
+}
 
+fn apply(
+    observation: Observation,
+    source: usize,
+    mut report: SourceReport,
+    frame: &mut LedgerFrame,
+) {
     report.origin = observation.origin;
     report.scope = Some(observation.scope);
     report.journal_clock = Some(observation.observed_end_ms);
@@ -180,14 +197,16 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn parse(bytes: &[u8]) -> Result<Observation, String> {
+/// Check the envelope, the schema and the checksum, then read the body
+/// under the rules of its schema.
+fn open(bytes: &[u8]) -> Result<Artifact, String> {
     let envelope: Envelope = serde_json::from_slice(bytes).map_err(|error| {
         format!(
             "not a pauli observation: {}",
             shown(&error.to_string(), 120)
         )
     })?;
-    if envelope.schema != SCHEMA {
+    if envelope.schema != SCHEMA && envelope.schema != pauli_marks::SCHEMA {
         return Err(format!(
             "unsupported schema {}",
             shown(&envelope.schema, 64)
@@ -196,7 +215,23 @@ fn parse(bytes: &[u8]) -> Result<Observation, String> {
     if digest(&envelope.body)? != envelope.body_sha256 {
         return Err("checksum mismatch, the file is damaged or was edited".to_owned());
     }
-    let body: Body = serde_json::from_value(envelope.body).map_err(|error| {
+    if envelope.schema == SCHEMA {
+        observation(envelope.body).map(Artifact::Observation)
+    } else {
+        pauli_marks::parse(envelope.body).map(Artifact::Marks)
+    }
+}
+
+#[cfg(test)]
+fn parse(bytes: &[u8]) -> Result<Observation, String> {
+    match open(bytes)? {
+        Artifact::Observation(observation) => Ok(observation),
+        Artifact::Marks(_) => Err("file holds marks, not balances".to_owned()),
+    }
+}
+
+fn observation(body: Value) -> Result<Observation, String> {
+    let body: Body = serde_json::from_value(body).map_err(|error| {
         format!(
             "unexpected observation layout: {}",
             shown(&error.to_string(), 120)
@@ -317,14 +352,14 @@ fn row(wallet: &Wallet) -> Option<Row> {
 /// A plain nonnegative decimal: digits, then optionally a point and one to
 /// eighteen more digits. No sign, no exponent. These are pauli's own rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Decimal {
-    atoms: u128,
+pub(crate) struct Decimal {
+    pub(crate) atoms: u128,
     /// Decimal places after dropping trailing zeros.
-    scale: u32,
+    pub(crate) scale: u32,
 }
 
 impl Decimal {
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
         let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
         if whole.is_empty()
@@ -351,7 +386,7 @@ impl Decimal {
     }
 
     /// The same value with `scale` decimal places. Exact, or `None`.
-    fn atoms_at(self, scale: u32) -> Option<u128> {
+    pub(crate) fn atoms_at(self, scale: u32) -> Option<u128> {
         let factor = 10_u128.checked_pow(scale.checked_sub(self.scale)?)?;
         self.atoms.checked_mul(factor)
     }
@@ -424,7 +459,7 @@ fn is_currency(text: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
 }
 
-fn is_label(text: &str) -> bool {
+pub(crate) fn is_label(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 32
         && text
@@ -433,7 +468,7 @@ fn is_label(text: &str) -> bool {
 }
 
 /// Text from the file, cut to one printable line.
-fn shown(text: &str, limit: usize) -> String {
+pub(crate) fn shown(text: &str, limit: usize) -> String {
     let mut out: String = text
         .chars()
         .filter(|c| c.is_ascii_graphic() || *c == ' ')

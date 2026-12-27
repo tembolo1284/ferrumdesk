@@ -10,9 +10,10 @@
 //! desk was started in, and each artifact's own environment must match too.
 //!
 //! Two kinds of artifact are read. A file that starts with riskrt's paper
-//! journal magic is a journal copy. A `.json` file is a pauli observation,
-//! which pauli publishes whole by renaming it into place. Names that start
-//! with a dot are skipped, so a file still being staged is never read.
+//! journal magic is a journal copy. A `.json` file is a pauli file, either
+//! an observation of balances or public marks, which pauli publishes whole
+//! by renaming it into place. Names that start with a dot are skipped, so a
+//! file still being staged is never read.
 
 use crate::model::{Environment, LedgerFrame, Section};
 use crate::pauli;
