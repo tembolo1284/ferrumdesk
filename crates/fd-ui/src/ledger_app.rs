@@ -395,6 +395,15 @@ mod tests {
     /// A live snapshot holding the fixture's fictional wallets, observed
     /// `age` ago and sealed the way pauli seals an observation.
     fn live_snapshot(name: &str, age: Duration) -> PathBuf {
+        live_snapshot_with(name, age, |_| {})
+    }
+
+    /// The same, after `edit` has changed the fictional body.
+    fn live_snapshot_with(
+        name: &str,
+        age: Duration,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) -> PathBuf {
         use sha2::{Digest, Sha256};
 
         let text =
@@ -409,6 +418,7 @@ mod tests {
         body["environment"] = "live".into();
         body["observed_start_ms"] = (end - 500).into();
         body["observed_end_ms"] = end.into();
+        edit(&mut body);
         let document = serde_json::json!({
             "schema": "pauli.desk-observation.v1",
             "body_sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
@@ -471,6 +481,49 @@ mod tests {
 
         app.shutdown();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn long_venue_decimals_are_cut_with_a_mark_and_never_run_out_of_the_cell() {
+        let root = live_snapshot_with("long-decimals", Duration::from_secs(5), |body| {
+            let usd = &mut body["cash"][0];
+            usd["available"] = "75.379656319150512".into();
+            usd["held"] = "0.000000000000000000".into();
+            usd["total"] = "75.379656319150512".into();
+            let eth = &mut body["positions"][1];
+            eth["available"] = "0.123456789012345678".into();
+            eth["held"] = "0".into();
+            eth["total"] = "0.123456789012345678".into();
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        assert!(!shows(&balances, "PROBLEM"), "{balances:?}");
+        assert!(shows(&balances, "75.37\u{2026}"), "{balances:?}");
+        assert!(shows(&balances, "0.00"));
+        assert!(!shows(&balances, "75.379"), "a cell shows uncut digits");
+        assert!(!shows(&balances, "0.000"), "zero held is padded out");
+        assert!(shows(&balances, "more digits than shown"));
+
+        let positions = painted(&ctx, &mut app, LedgerTab::Positions);
+        assert!(shows(&positions, "0.12345678\u{2026}"), "{positions:?}");
+        assert!(!shows(&positions, "0.123456789"));
+        assert!(shows(&positions, "0.015"));
+        assert!(shows(&positions, "more digits than shown"));
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn amounts_that_fit_carry_no_mark_and_no_note() {
+        let (ctx, mut app) = app(observation_fixture(), Environment::Paper);
+        for tab in [LedgerTab::Balances, LedgerTab::Positions] {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(!shows(&texts, "\u{2026}"), "{tab:?}: {texts:?}");
+            assert!(!shows(&texts, "more digits than shown"), "{tab:?}");
+        }
+        app.shutdown();
     }
 
     #[test]

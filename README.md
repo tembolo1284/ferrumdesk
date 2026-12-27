@@ -81,6 +81,10 @@ Views: balances, positions, holds, working orders, fills and sources. Every
 row names its source and its age. Missing, refused and unreadable sources
 are listed with the reason.
 
+A cell shows cash to two decimals and a quantity to at most eight. Digits
+past that are cut, never rounded. The cut is marked with an ellipsis and
+hovering the amount shows every digit.
+
 What it does not show yet:
 
 - Live working orders, per-order holds and fills. A pauli observation

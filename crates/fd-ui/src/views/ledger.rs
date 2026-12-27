@@ -2,6 +2,10 @@
 //!
 //! Every number shown here is text made from an exact amount that riskrt or
 //! pauli recorded. Nothing in this file does arithmetic on money.
+//!
+//! A cell shows a bounded number of decimals so it always fits. Digits past
+//! that are cut, never rounded, the cut is marked, and hovering the cell
+//! shows every digit.
 
 use crate::theme::{DOWN, MUTED};
 use crate::widgets::num_cell;
@@ -12,6 +16,13 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 const ROW: f32 = 18.0;
+
+/// Decimals a cash cell shows.
+const CASH_PLACES: u32 = 2;
+/// Most decimals a quantity cell shows.
+const QUANTITY_PLACES: u32 = 8;
+/// Marks an amount that has more digits than its cell shows.
+const CUT: char = '\u{2026}';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LedgerTab {
@@ -102,26 +113,89 @@ fn cell(row: &mut TableRow, text: impl Into<String>) {
     cell_colored(row, text, None);
 }
 
-/// Cash: at least two decimals, and every further nonzero digit.
-fn cash(amount: Amount) -> String {
-    grouped(&amount.to_decimal(2))
+/// An exact amount prepared for a cell of fixed width.
+struct Shown {
+    /// The amount with a fixed number of decimals. Further digits are cut,
+    /// never rounded, and then the text ends with [`CUT`].
+    text: String,
+    /// Every digit, for the hover text.
+    exact: String,
+    cut: bool,
 }
 
-/// One row of cash amounts with the same number of decimals: at least two,
-/// and as many as the amount with the most nonzero digits needs.
-fn cash_row(amounts: [Amount; 3]) -> [String; 3] {
-    let places = |amount: &Amount| {
-        let text = amount.to_decimal(2);
-        text.split_once('.')
-            .map_or(0, |(_, fraction)| fraction.len() as u32)
+fn shown(amount: Amount, places: u32) -> Shown {
+    // At least `places` decimals, and every further nonzero digit.
+    let exact = amount.to_decimal(places);
+    let (whole, fraction) = exact.split_once('.').unwrap_or((exact.as_str(), ""));
+    let kept = &fraction[..fraction.len().min(places as usize)];
+    let cut = fraction.len() > kept.len();
+
+    let mut text = grouped(whole);
+    if !kept.is_empty() {
+        text.push('.');
+        text.push_str(kept);
+    }
+    if cut {
+        text.push(CUT);
+    }
+    Shown {
+        text,
+        exact: grouped(&exact),
+        cut,
+    }
+}
+
+/// Cash: two decimals.
+fn cash(amount: Amount) -> Shown {
+    shown(amount, CASH_PLACES)
+}
+
+/// Inventory: every recorded decimal place, up to eight.
+fn quantity(amount: Amount) -> Shown {
+    shown(amount, amount.scale().min(QUANTITY_PLACES))
+}
+
+/// Right-aligned amount with optional text before and after it. An amount
+/// that was cut shows every digit on hover. One that was not gets a blank
+/// in place of the mark, so decimal points line up down a column.
+fn amount_cell(
+    row: &mut TableRow,
+    before: &str,
+    amount: &Shown,
+    after: &str,
+    color: Option<Color32>,
+) {
+    let pad = if amount.cut || !after.is_empty() {
+        ""
+    } else {
+        " "
     };
-    let shared = amounts.iter().map(places).max().unwrap_or(2);
-    amounts.map(|amount| grouped(&amount.to_decimal(shared)))
+    row.col(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut rich =
+                RichText::new(format!("{before}{}{after}{pad}", amount.text)).monospace();
+            if let Some(color) = color {
+                rich = rich.color(color);
+            }
+            let response = ui.label(rich);
+            if amount.cut {
+                response.on_hover_text(format!("{before}{}{after}", amount.exact));
+            }
+        });
+    });
 }
 
-/// Inventory: every recorded decimal place.
-fn quantity(amount: Amount) -> String {
-    grouped(&amount.to_string())
+/// Explains the mark, on a view where at least one amount was cut.
+fn cut_note(ui: &mut egui::Ui, any_cut: bool) {
+    if any_cut {
+        ui.colored_label(
+            MUTED,
+            format!(
+                "{CUT} marks an amount with more digits than shown. \
+                 Nothing is rounded. Hover the amount for every digit."
+            ),
+        );
+    }
 }
 
 impl LedgerView<'_> {
@@ -227,6 +301,14 @@ pub fn balances(ui: &mut egui::Ui, view: &LedgerView<'_>) {
     if view.frame.balances.is_empty() {
         return view.nothing(ui, "balances");
     }
+    cut_note(
+        ui,
+        view.frame.balances.iter().any(|line| {
+            [line.total, line.held, line.available]
+                .iter()
+                .any(|amount| cash(*amount).cut)
+        }),
+    );
     let columns = [
         ("Account", 390.0),
         ("Ccy", 45.0),
@@ -241,10 +323,9 @@ pub fn balances(ui: &mut egui::Ui, view: &LedgerView<'_>) {
             body.row(ROW, |mut row| {
                 cell(&mut row, view.account(line.source));
                 cell(&mut row, line.currency.as_str());
-                let [total, held, available] = cash_row([line.total, line.held, line.available]);
-                num_cell(&mut row, total, None, None);
-                num_cell(&mut row, held, None, Some(MUTED));
-                num_cell(&mut row, available, None, None);
+                amount_cell(&mut row, "", &cash(line.total), "", None);
+                amount_cell(&mut row, "", &cash(line.held), "", Some(MUTED));
+                amount_cell(&mut row, "", &cash(line.available), "", None);
                 view.provenance(&mut row, line.source);
             });
         }
@@ -259,13 +340,21 @@ pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         MUTED,
         "Quantities in base units. No prices or values are shown here.",
     );
+    cut_note(
+        ui,
+        view.frame.positions.iter().any(|line| {
+            [line.total, line.held, line.available]
+                .iter()
+                .any(|amount| quantity(*amount).cut)
+        }),
+    );
     let columns = [
-        ("Account", 370.0),
+        ("Account", 300.0),
         ("Product", 75.0),
-        ("Total", 120.0),
-        ("Held", 120.0),
-        ("Available", 120.0),
-        ("Source", 410.0),
+        ("Total", 150.0),
+        ("Held", 150.0),
+        ("Available", 150.0),
+        ("Source", 390.0),
         ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
@@ -273,9 +362,9 @@ pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
             body.row(ROW, |mut row| {
                 cell(&mut row, view.account(line.source));
                 cell(&mut row, line.product.as_str());
-                num_cell(&mut row, quantity(line.total), None, None);
-                num_cell(&mut row, quantity(line.held), None, Some(MUTED));
-                num_cell(&mut row, quantity(line.available), None, None);
+                amount_cell(&mut row, "", &quantity(line.total), "", None);
+                amount_cell(&mut row, "", &quantity(line.held), "", Some(MUTED));
+                amount_cell(&mut row, "", &quantity(line.available), "", None);
                 view.provenance(&mut row, line.source);
             });
         }
@@ -290,6 +379,16 @@ pub fn holds(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         }
         return;
     }
+    cut_note(
+        ui,
+        view.frame.holds.iter().any(|line| {
+            cash(line.held_quote).cut
+                || line
+                    .held_base
+                    .as_ref()
+                    .is_some_and(|held| quantity(held.amount).cut)
+        }),
+    );
     let columns = [
         ("Account", 270.0),
         ("Order", 140.0),
@@ -310,16 +409,15 @@ pub fn holds(ui: &mut egui::Ui, view: &LedgerView<'_>) {
                     None,
                     None,
                 );
-                num_cell(
-                    &mut row,
-                    format!("{} {}", line.quote_currency, cash(line.held_quote)),
-                    None,
-                    None,
-                );
-                let inventory = line.held_base.as_ref().map_or_else(String::new, |held| {
-                    format!("{} {}", held.product, quantity(held.amount))
-                });
-                num_cell(&mut row, inventory, None, None);
+                let currency = format!("{} ", line.quote_currency);
+                amount_cell(&mut row, &currency, &cash(line.held_quote), "", None);
+                match &line.held_base {
+                    Some(held) => {
+                        let product = format!("{} ", held.product);
+                        amount_cell(&mut row, &product, &quantity(held.amount), "", None);
+                    }
+                    None => cell(&mut row, ""),
+                }
                 view.provenance(&mut row, line.source);
             });
         }
@@ -369,6 +467,15 @@ pub fn fills(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         Section::Rows(lines) if lines.is_empty() => return view.nothing(ui, "fills"),
         Section::Rows(lines) => lines,
     };
+    cut_note(
+        ui,
+        lines.iter().any(|line| {
+            quantity(line.base).cut
+                || [line.price, line.gross_quote, line.fee]
+                    .iter()
+                    .any(|amount| cash(*amount).cut)
+        }),
+    );
     let columns = [
         ("Executed", 170.0),
         ("Product", 75.0),
@@ -387,16 +494,12 @@ pub fn fills(ui: &mut egui::Ui, view: &LedgerView<'_>) {
                 cell(&mut row, line.executed_at.as_str());
                 cell(&mut row, line.product.as_str());
                 cell(&mut row, line.side.as_str());
-                num_cell(&mut row, quantity(line.base), None, None);
-                num_cell(&mut row, cash(line.price), None, None);
-                num_cell(&mut row, cash(line.gross_quote), None, None);
+                amount_cell(&mut row, "", &quantity(line.base), "", None);
+                amount_cell(&mut row, "", &cash(line.price), "", None);
+                amount_cell(&mut row, "", &cash(line.gross_quote), "", None);
                 let currency = line.fee_currency.as_deref().unwrap_or("currency unknown");
-                num_cell(
-                    &mut row,
-                    format!("{} {currency}", cash(line.fee)),
-                    None,
-                    Some(MUTED),
-                );
+                let currency = format!(" {currency}");
+                amount_cell(&mut row, "", &cash(line.fee), &currency, Some(MUTED));
                 cell(&mut row, line.client_order_id.as_str());
                 view.provenance(&mut row, line.source);
             });
@@ -474,33 +577,86 @@ mod tests {
         }
     }
 
+    fn amount(atoms: u128, scale: u32) -> Amount {
+        Amount::new(atoms, scale).unwrap()
+    }
+
     #[test]
-    fn cash_rows_share_their_decimals_without_losing_a_digit() {
-        let amount = |atoms: u128, scale: u32| Amount::new(atoms, scale).unwrap();
+    fn cash_shows_two_decimals_and_marks_what_it_cuts() {
+        let plain = cash(amount(127_575, 2));
+        assert_eq!((plain.text.as_str(), plain.cut), ("1,275.75", false));
+        assert_eq!(plain.exact, "1,275.75");
 
-        let plain = cash_row([amount(127_575, 2), amount(2_500, 2), amount(125_075, 2)]);
-        assert_eq!(plain, ["1,275.75", "25.00", "1,250.75"]);
+        let whole = cash(amount(25, 0));
+        assert_eq!((whole.text.as_str(), whole.cut), ("25.00", false));
 
-        let fine = cash_row([
-            amount(209_322_654_312, 8),
-            amount(25_000_000_000, 8),
-            amount(184_322_654_312, 8),
-        ]);
-        assert_eq!(fine, ["2,093.22654312", "250.00000000", "1,843.22654312"]);
+        // Zero held at a venue's eighteen places is still just 0.00.
+        let zero = cash(amount(0, 18));
+        assert_eq!((zero.text.as_str(), zero.cut), ("0.00", false));
 
-        let riskrt = cash_row([
-            amount(79_800_000_000_000_000_000, 18),
-            amount(50_500_000_000_000_000_000, 18),
-            amount(29_300_000_000_000_000_001, 18),
-        ]);
-        assert_eq!(
-            riskrt,
-            [
-                "79.800000000000000000",
-                "50.500000000000000000",
-                "29.300000000000000001"
-            ]
-        );
+        let long = cash(amount(1_275_379_656_319_150_512, 15));
+        assert_eq!(long.text, "1,275.37\u{2026}");
+        assert!(long.cut);
+        assert_eq!(long.exact, "1,275.379656319150512");
+    }
+
+    #[test]
+    fn cut_digits_are_dropped_and_never_rounded_up() {
+        let nearly = cash(amount(999, 3));
+        assert_eq!(nearly.text, "0.99\u{2026}");
+        assert_eq!(nearly.exact, "0.999");
+
+        let one_atom = cash(amount(1, 18));
+        assert_eq!(one_atom.text, "0.00\u{2026}");
+        assert_eq!(one_atom.exact, "0.000000000000000001");
+
+        let nearly = quantity(amount(999_999_999_999, 12));
+        assert_eq!(nearly.text, "0.99999999\u{2026}");
+        assert_eq!(nearly.exact, "0.999999999999");
+    }
+
+    #[test]
+    fn quantities_show_their_recorded_places_up_to_eight() {
+        let riskrt = quantity(amount(4_000, 8));
+        assert_eq!((riskrt.text.as_str(), riskrt.cut), ("0.00004000", false));
+
+        let short = quantity(amount(15, 3));
+        assert_eq!((short.text.as_str(), short.cut), ("0.015", false));
+
+        let units = quantity(amount(3_000, 0));
+        assert_eq!((units.text.as_str(), units.cut), ("3,000", false));
+
+        // Zeros past the eighth place are not a cut.
+        let padded = quantity(amount(250_000_000_000_000_000, 18));
+        assert_eq!((padded.text.as_str(), padded.cut), ("0.25000000", false));
+
+        let fine = quantity(amount(123_456_789_012_345_678, 18));
+        assert_eq!(fine.text, "0.12345678\u{2026}");
+        assert!(fine.cut);
+        assert_eq!(fine.exact, "0.123456789012345678");
+    }
+
+    #[test]
+    fn shown_text_is_always_a_prefix_of_the_exact_text() {
+        for (atoms, scale) in [
+            (0, 0),
+            (7, 0),
+            (1, 18),
+            (u128::MAX, 18),
+            (u128::MAX, 38),
+            (123_456_789, 4),
+        ] {
+            for prepared in [cash(amount(atoms, scale)), quantity(amount(atoms, scale))] {
+                let kept = prepared.text.trim_end_matches(CUT);
+                assert_eq!(prepared.cut, kept.len() < prepared.text.len());
+                if prepared.cut {
+                    assert!(prepared.exact.starts_with(kept), "{kept}");
+                    assert!(prepared.exact.len() > kept.len());
+                } else {
+                    assert_eq!(prepared.exact, kept);
+                }
+            }
+        }
     }
 
     #[test]
