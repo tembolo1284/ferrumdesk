@@ -107,6 +107,18 @@ fn cash(amount: Amount) -> String {
     grouped(&amount.to_decimal(2))
 }
 
+/// One row of cash amounts with the same number of decimals: at least two,
+/// and as many as the amount with the most nonzero digits needs.
+fn cash_row(amounts: [Amount; 3]) -> [String; 3] {
+    let places = |amount: &Amount| {
+        let text = amount.to_decimal(2);
+        text.split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len() as u32)
+    };
+    let shared = amounts.iter().map(places).max().unwrap_or(2);
+    amounts.map(|amount| grouped(&amount.to_decimal(shared)))
+}
+
 /// Inventory: every recorded decimal place.
 fn quantity(amount: Amount) -> String {
     grouped(&amount.to_string())
@@ -133,8 +145,9 @@ impl LedgerView<'_> {
         }
     }
 
-    /// Data age: how long ago the snapshot copy was written, and whether
-    /// that is stale.
+    /// Data age and whether it is stale. A journal's age runs from when its
+    /// snapshot copy was written, an observation's from when pauli finished
+    /// reading the venue.
     fn copied(&self, index: usize) -> (String, Color32) {
         let Some(source) = self.source(index) else {
             return ("unknown".to_owned(), DOWN);
@@ -154,6 +167,27 @@ impl LedgerView<'_> {
         cell_colored(row, self.source_label(index), Some(MUTED));
         let (text, color) = self.copied(index);
         cell_colored(row, text, Some(color));
+    }
+
+    /// Names every loaded source that carries wallet totals only, because
+    /// the absence of an order row from it says nothing about orders.
+    /// Returns true when no loaded source records orders at all.
+    fn order_coverage(&self, ui: &mut egui::Ui, what: &str) -> bool {
+        let mut totals_only = 0;
+        for (index, source) in self.frame.sources.iter().enumerate() {
+            if source.is_loaded() && !source.origin.has_order_detail() {
+                totals_only += 1;
+                ui.colored_label(
+                    DOWN,
+                    format!(
+                        "{what} are not available from {}. It carries wallet totals only. \
+                         Wallet-level held amounts are on Balances and Positions.",
+                        self.source_label(index)
+                    ),
+                );
+            }
+        }
+        totals_only > 0 && totals_only == self.frame.loaded_sources()
     }
 
     /// Said plainly when a view has nothing to show, and why.
@@ -200,16 +234,17 @@ pub fn balances(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         ("Held", 120.0),
         ("Available", 120.0),
         ("Source", 410.0),
-        ("Copy age", 150.0),
+        ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
         for line in &view.frame.balances {
             body.row(ROW, |mut row| {
                 cell(&mut row, view.account(line.source));
                 cell(&mut row, line.currency.as_str());
-                num_cell(&mut row, cash(line.total), None, None);
-                num_cell(&mut row, cash(line.held), None, Some(MUTED));
-                num_cell(&mut row, cash(line.available), None, None);
+                let [total, held, available] = cash_row([line.total, line.held, line.available]);
+                num_cell(&mut row, total, None, None);
+                num_cell(&mut row, held, None, Some(MUTED));
+                num_cell(&mut row, available, None, None);
                 view.provenance(&mut row, line.source);
             });
         }
@@ -231,7 +266,7 @@ pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         ("Held", 120.0),
         ("Available", 120.0),
         ("Source", 410.0),
-        ("Copy age", 150.0),
+        ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
         for line in &view.frame.positions {
@@ -248,8 +283,12 @@ pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
 }
 
 pub fn holds(ui: &mut egui::Ui, view: &LedgerView<'_>) {
+    let unknown = view.order_coverage(ui, "Per-order holds");
     if view.frame.holds.is_empty() {
-        return view.nothing(ui, "holds or reservations");
+        if !unknown {
+            view.nothing(ui, "holds or reservations");
+        }
+        return;
     }
     let columns = [
         ("Account", 270.0),
@@ -258,7 +297,7 @@ pub fn holds(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         ("Held cash", 120.0),
         ("Held inventory", 150.0),
         ("Source", 410.0),
-        ("Copy age", 150.0),
+        ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
         for line in &view.frame.holds {
@@ -288,8 +327,12 @@ pub fn holds(ui: &mut egui::Ui, view: &LedgerView<'_>) {
 }
 
 pub fn orders(ui: &mut egui::Ui, view: &LedgerView<'_>) {
+    let unknown = view.order_coverage(ui, "Working orders");
     if view.frame.orders.is_empty() {
-        return view.nothing(ui, "working orders");
+        if !unknown {
+            view.nothing(ui, "working orders");
+        }
+        return;
     }
     let columns = [
         ("Account", 270.0),
@@ -297,7 +340,7 @@ pub fn orders(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         ("Remaining lots", 110.0),
         ("Status", 300.0),
         ("Source", 410.0),
-        ("Copy age", 150.0),
+        ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
         for line in &view.frame.orders {
@@ -336,7 +379,7 @@ pub fn fills(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         ("Fee", 150.0),
         ("Order", 150.0),
         ("Source", 300.0),
-        ("Copy age", 150.0),
+        ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
         for line in lines {
@@ -371,8 +414,8 @@ pub fn sources(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         ("State", 220.0),
         ("Account", 390.0),
         ("Sequence", 80.0),
-        ("Journal clock", 110.0),
-        ("Copy age", 150.0),
+        ("Owner clock", 110.0),
+        ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
         for (index, source) in view.frame.sources.iter().enumerate() {
@@ -397,10 +440,16 @@ pub fn sources(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         }
     });
     ui.add_space(6.0);
+    for (index, source) in view.frame.sources.iter().enumerate() {
+        if let Some(detail) = &source.detail {
+            ui.label(format!("#{index} {detail}"));
+        }
+    }
     ui.colored_label(
         MUTED,
-        "Copy age is the time since the snapshot copy was written. \
-         Journal clock is the owner's own event clock and can be synthetic in paper runs.",
+        "Age runs from when a journal copy was written, or from when pauli finished reading \
+         the venue. Owner clock is the owner's own time as recorded. A journal's can be \
+         synthetic in paper runs, an observation's is Unix milliseconds.",
     );
 }
 
@@ -423,6 +472,35 @@ mod tests {
         for text in ["12345678.90", "1000000", "0.5", "7"] {
             assert_eq!(grouped(text).replace(',', ""), text);
         }
+    }
+
+    #[test]
+    fn cash_rows_share_their_decimals_without_losing_a_digit() {
+        let amount = |atoms: u128, scale: u32| Amount::new(atoms, scale).unwrap();
+
+        let plain = cash_row([amount(127_575, 2), amount(2_500, 2), amount(125_075, 2)]);
+        assert_eq!(plain, ["1,275.75", "25.00", "1,250.75"]);
+
+        let fine = cash_row([
+            amount(209_322_654_312, 8),
+            amount(25_000_000_000, 8),
+            amount(184_322_654_312, 8),
+        ]);
+        assert_eq!(fine, ["2,093.22654312", "250.00000000", "1,843.22654312"]);
+
+        let riskrt = cash_row([
+            amount(79_800_000_000_000_000_000, 18),
+            amount(50_500_000_000_000_000_000, 18),
+            amount(29_300_000_000_000_000_001, 18),
+        ]);
+        assert_eq!(
+            riskrt,
+            [
+                "79.800000000000000000",
+                "50.500000000000000000",
+                "29.300000000000000001"
+            ]
+        );
     }
 
     #[test]

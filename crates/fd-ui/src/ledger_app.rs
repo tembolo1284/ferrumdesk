@@ -18,7 +18,7 @@ const LIVE_BANNER: Color32 = Color32::from_rgb(0xb3, 0x26, 0x1e);
 
 #[derive(Debug, Clone, Copy)]
 pub struct LedgerOptions {
-    /// A source copied longer ago than this is shown as stale.
+    /// A source whose data is older than this is shown as stale.
     pub max_age: Duration,
     /// How often the source is read again.
     pub refresh: Duration,
@@ -317,7 +317,7 @@ mod tests {
         }
         assert!(shows(&balances, "riskrt paper journal"));
         assert!(shows(&balances, "paper-bridge"));
-        assert!(shows(&balances, "Copy age"));
+        assert!(shows(&balances, "Age"));
 
         let positions = painted(&ctx, &mut app, LedgerTab::Positions);
         assert!(shows(&positions, "0.00004000"));
@@ -354,7 +354,7 @@ mod tests {
                 shows(&texts, "riskrt paper journal"),
                 "{tab:?} has no source"
             );
-            assert!(shows(&texts, "Copy age"), "{tab:?} has no age column");
+            assert!(shows(&texts, "Age"), "{tab:?} has no age column");
             assert!(!shows(&texts, "STALE"), "{tab:?} calls a fresh copy stale");
 
             let texts = painted(&stale_ctx, &mut stale, tab);
@@ -386,6 +386,128 @@ mod tests {
         assert!(shows(&balances, "No data"));
 
         app.shutdown();
+    }
+
+    fn observation_fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fd-ledger/fixtures/snapshot-observation")
+    }
+
+    /// A live snapshot holding the fixture's fictional wallets, observed
+    /// `age` ago and sealed the way pauli seals an observation.
+    fn live_snapshot(name: &str, age: Duration) -> PathBuf {
+        use sha2::{Digest, Sha256};
+
+        let text =
+            std::fs::read_to_string(observation_fixture().join("pauli/coinbase-accounts.json"))
+                .unwrap();
+        let mut body = serde_json::from_str::<serde_json::Value>(&text).unwrap()["body"].clone();
+        let end = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .saturating_sub(age)
+            .as_millis() as u64;
+        body["environment"] = "live".into();
+        body["observed_start_ms"] = (end - 500).into();
+        body["observed_end_ms"] = end.into();
+        let document = serde_json::json!({
+            "schema": "pauli.desk-observation.v1",
+            "body_sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
+            "body": body,
+        });
+
+        let root = std::env::temp_dir().join(format!("fd-ui-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("pauli")).unwrap();
+        std::fs::write(root.join("DESK_SNAPSHOT"), "ferrumdesk-snapshot-v1 live\n").unwrap();
+        std::fs::write(
+            root.join("pauli/coinbase-accounts.json"),
+            serde_json::to_vec_pretty(&document).unwrap(),
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn live_observation_draws_under_the_live_banner_with_source_and_age() {
+        let root = live_snapshot("live", Duration::from_secs(5));
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        for tab in LedgerTab::ALL {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "LIVE"), "{tab:?} lost the banner");
+            assert!(!shows(&texts, "PAPER"), "{tab:?} shows a paper label");
+            assert!(!shows(&texts, "fictional"), "{tab:?}");
+            assert!(shows(&texts, "1 of 1 sources loaded"), "{tab:?}");
+            assert!(!shows(&texts, "PROBLEM"), "{tab:?}: {texts:?}");
+            assert!(!shows(&texts, "STALE"), "{tab:?}: {texts:?}");
+        }
+
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        for expected in ["USD", "1,275.75", "25.00", "1,250.75", "coinbase-spot"] {
+            assert!(shows(&balances, expected), "balances miss {expected}");
+        }
+        assert!(shows(&balances, "pauli view-only observation"));
+        assert!(shows(&balances, "Age"));
+
+        let positions = painted(&ctx, &mut app, LedgerTab::Positions);
+        for expected in ["BTC", "0.015", "0.000", "ETH", "0.30", "0.05", "0.25"] {
+            assert!(shows(&positions, expected), "positions miss {expected}");
+        }
+
+        // An observation has no orders, and the views say so instead of
+        // reporting that there are none.
+        for tab in [LedgerTab::Holds, LedgerTab::Orders] {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "are not available from"), "{tab:?}");
+            assert!(shows(&texts, "wallet totals only"), "{tab:?}");
+            assert!(!shows(&texts, "recorded by the loaded sources"), "{tab:?}");
+        }
+        let fills = painted(&ctx, &mut app, LedgerTab::Fills);
+        assert!(shows(&fills, "Fills are not available"));
+
+        let sources = painted(&ctx, &mut app, LedgerTab::Sources);
+        assert!(shows(&sources, "5 wallets observed"));
+        assert!(shows(&sources, "sha256:11e594f48195"));
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_old_live_observation_is_marked_stale_on_every_data_view() {
+        let root = live_snapshot("stale", Duration::from_secs(600));
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        for tab in [
+            LedgerTab::Balances,
+            LedgerTab::Positions,
+            LedgerTab::Sources,
+        ] {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "STALE"), "{tab:?} hides a stale observation");
+            assert!(shows(&texts, "10m"), "{tab:?}");
+        }
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pauli_fixture_is_drawn_as_fictional_paper_data_and_never_as_live() {
+        let (ctx, mut paper) = app(observation_fixture(), Environment::Paper);
+        let balances = painted(&ctx, &mut paper, LedgerTab::Balances);
+        assert!(shows(&balances, "PAPER"));
+        assert!(shows(&balances, "1,275.75"));
+        assert!(shows(&balances, "pauli fixture observation (fictional)"));
+        paper.shutdown();
+
+        let (ctx, mut live) = app(observation_fixture(), Environment::Live);
+        for tab in LedgerTab::ALL {
+            let texts = painted(&ctx, &mut live, tab);
+            assert!(shows(&texts, "PROBLEM"), "{tab:?}");
+            assert!(!shows(&texts, "1,275.75"), "{tab:?}");
+        }
+        live.shutdown();
     }
 
     #[test]

@@ -27,6 +27,7 @@ riskrt-crypto = { path = "../riskrt/crates/riskrt-crypto" }
 
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
+sha2        = "0.10"
 chrono      = { version = "0.4", features = ["serde"] }
 thiserror   = "1"
 anyhow      = "1"

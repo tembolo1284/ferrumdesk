@@ -6,12 +6,14 @@ window (egui).
 | Mode | Command | What it is |
 | --- | --- | --- |
 | Local rates desk | `cargo run -p ferrumdesk` | Its own engine, a sim feed, rates pricing and a position blotter. The default |
-| Read-only ledger | `cargo run -p ferrumdesk -- --ledger <dir> --env paper` | Shows crypto ledger state that riskrt recorded. It sends no orders and computes nothing |
+| Read-only ledger | `cargo run -p ferrumdesk -- --ledger <dir> --env paper\|live` | Shows crypto ledger state that riskrt and pauli recorded. It sends no orders and computes nothing |
 
 ## Requirements
 
 - Rust 1.97.0, pinned in `rust-toolchain.toml`.
 - `ferrumquant` and `riskrt` checked out next to this repository.
+- For live balances, `pauli` with its `desk_observation` example. The desk
+  does not link pauli. It only reads the file pauli publishes.
 
 ## Local rates desk
 
@@ -22,13 +24,38 @@ Without that feature it uses the built-in demo pricers.
 
 ## Read-only ledger
 
-The ledger mode displays what another system recorded. It never writes, never
-prices and never does arithmetic on money. Amounts stay exact integers until
-they become text.
+The ledger mode displays what another system recorded. It never writes and
+never prices. Amounts stay exact integers until they become text. The only
+arithmetic on money is one check: an observed wallet whose total is not
+exactly its available plus its held amount is rejected as damaged.
 
-It reads a snapshot directory, which is a copy. It must not be pointed at
-files that riskrt or pauli write to, so it refuses any directory without a
-`DESK_SNAPSHOT` marker. Make a snapshot of riskrt paper journals with:
+It reads a snapshot directory and refuses any directory without a
+`DESK_SNAPSHOT` marker, so it cannot be pointed at files that riskrt or
+pauli write to by accident. `--env` is required and must match the marker
+and every artifact inside. The window carries a PAPER or LIVE banner for its
+whole life, and the two are never shown together.
+
+### Live balances from Coinbase
+
+pauli reads the venue with a View-only key and publishes the latest wallet
+balances. From the pauli root:
+
+    cargo run --offline --locked -p pauli-submit --example desk_observation -- \
+        live .env_dev ~/desk-snapshots/live --watch 15
+
+Then, from this repository:
+
+    cargo run -p ferrumdesk -- --ledger ~/desk-snapshots/live --env live
+
+USD is shown under Balances and every other wallet under Positions, each
+with total, held and available as pauli recorded them. Age runs from the
+moment pauli finished reading the venue. If the watcher stops, the rows turn
+STALE after `--max-age-secs` (default 120). A wallet pauli could not read is
+raised as an alert and its balance is not shown.
+
+### Paper journals from riskrt
+
+Copy riskrt paper journals into a snapshot with:
 
     scripts/paper-snapshot.sh <riskrt-run-or-artifacts-dir> ~/desk-snapshots/paper --watch 5
 
@@ -36,28 +63,35 @@ Then, in another terminal:
 
     cargo run -p ferrumdesk -- --ledger ~/desk-snapshots/paper --env paper
 
-To see it without any run of your own, use the fixture snapshot:
+Here age runs from when the copy was written.
+
+### Fixtures
+
+To see the window without any run of your own:
 
     cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-paper --env paper
+    cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-observation --env paper
 
-`--env` is required and must match the snapshot. The window carries a PAPER
-or LIVE banner for its whole life, and the two are never shown together.
+The second holds pauli's fictional observation. It is labelled fictional and
+is refused in live mode.
+
+### Views and limits
 
 Views: balances, positions, holds, working orders, fills and sources. Every
-row names its source and the age of its copy. A copy older than
-`--max-age-secs` (default 120) is marked STALE. Missing, refused and
-unreadable sources are listed with the reason.
+row names its source and its age. Missing, refused and unreadable sources
+are listed with the reason.
 
 What it does not show yet:
 
-- Live data. No live source exists, so `--env live` shows no data.
+- Live working orders, per-order holds and fills. A pauli observation
+  carries wallet totals only, and the Holds and Working orders views say so
+  instead of reporting that there are none.
 - Paper fills. riskrt does not expose them to read-only inspection.
 - Prices, values, P&L or risk numbers.
-- Venue-level order state. A working order is the one riskrt holds a
-  reservation for.
+- Venues other than Coinbase spot.
 
-`cargo run -p fd-ledger --example ledger_dump -- <dir> --env paper` prints
-the same data as text.
+`cargo run -p fd-ledger --example ledger_dump -- <dir> --env paper|live`
+prints the same data as text. Add `--counts-only` to leave out every amount.
 
 ## Checks
 

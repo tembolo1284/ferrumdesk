@@ -8,8 +8,14 @@
 //! The marker is one line: `ferrumdesk-snapshot-v1 paper` or
 //! `ferrumdesk-snapshot-v1 live`. Its environment must match the mode the
 //! desk was started in, and each artifact's own environment must match too.
+//!
+//! Two kinds of artifact are read. A file that starts with riskrt's paper
+//! journal magic is a journal copy. A `.json` file is a pauli observation,
+//! which pauli publishes whole by renaming it into place. Names that start
+//! with a dot are skipped, so a file still being staged is never read.
 
 use crate::model::{Environment, LedgerFrame, Section};
+use crate::pauli;
 use crate::riskrt;
 use crate::source::LedgerSource;
 use std::fs::{self, File};
@@ -70,10 +76,11 @@ impl LedgerSource for SnapshotDir {
         files.sort();
 
         for path in files {
-            let Some((magic, modified)) = probe(&path) else {
-                continue;
-            };
-            if &magic != riskrt::MAGIC {
+            let journal = probe(&path).filter(|(magic, _)| magic == riskrt::MAGIC);
+            let observation = path
+                .extension()
+                .is_some_and(|extension| extension == pauli::EXTENSION);
+            if journal.is_none() && !observation {
                 continue;
             }
             if frame.sources.len() == MAX_SOURCES {
@@ -82,7 +89,10 @@ impl LedgerSource for SnapshotDir {
                 ));
                 break;
             }
-            riskrt::load(&path, modified, &mut frame);
+            match journal {
+                Some((_, modified)) => riskrt::load(&path, modified, &mut frame),
+                None => pauli::load(&path, &mut frame),
+            }
         }
 
         if frame.sources.is_empty() {
@@ -94,7 +104,10 @@ impl LedgerSource for SnapshotDir {
         frame.fills = Section::Unavailable(
             match self.environment {
                 Environment::Paper => "riskrt does not expose paper fills to read-only inspection",
-                Environment::Live => "no live fill reader yet",
+                Environment::Live => {
+                    "a pauli observation carries wallet balances only, \
+                     and no live fill reader exists yet"
+                }
             }
             .to_owned(),
         );
@@ -168,6 +181,9 @@ fn walk(
             ));
         }
 
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;

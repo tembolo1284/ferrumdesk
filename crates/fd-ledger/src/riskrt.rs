@@ -39,6 +39,7 @@ pub(crate) fn load(path: &Path, modified: Option<SystemTime>, frame: &mut Ledger
         sequence: None,
         journal_clock: None,
         modified,
+        detail: None,
     };
 
     let status = match inspect_paper(path) {

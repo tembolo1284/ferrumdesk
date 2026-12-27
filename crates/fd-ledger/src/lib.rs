@@ -5,7 +5,8 @@
 //! never uses floating point. Amounts stay exact integers until they are
 //! turned into text.
 //!
-//! Sources are read from a snapshot directory, which is a copy. The desk
+//! Sources are read from a snapshot directory. It holds copies of riskrt
+//! journals and the observation file pauli publishes for display. The desk
 //! must not open files that pauli or riskrt are writing to, because their
 //! readers take file locks that can make a writer fail.
 
@@ -13,6 +14,7 @@
 
 mod amount;
 mod model;
+mod pauli;
 mod riskrt;
 mod snapshot;
 mod source;

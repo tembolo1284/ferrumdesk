@@ -1,6 +1,10 @@
 //! Print a snapshot directory as text. Read-only.
 //!
-//! cargo run -p fd-ledger --example ledger_dump -- <snapshot-dir> --env paper|live [--max-age-secs N]
+//! cargo run -p fd-ledger --example ledger_dump -- <snapshot-dir> --env paper|live
+//!     [--max-age-secs N] [--counts-only]
+//!
+//! `--counts-only` prints sources, alerts and row counts but no amounts, so
+//! the output can be shared without showing a balance.
 
 use fd_ledger::{
     Environment, Freshness, LedgerFrame, LedgerSource, Section, SnapshotDir, SourceState,
@@ -10,18 +14,21 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
-const USAGE: &str = "usage: ledger_dump <snapshot-dir> --env paper|live [--max-age-secs N]";
+const USAGE: &str =
+    "usage: ledger_dump <snapshot-dir> --env paper|live [--max-age-secs N] [--counts-only]";
 
 struct Cli {
     dir: String,
     environment: Environment,
     max_age: Duration,
+    counts_only: bool,
 }
 
 fn parse() -> Result<Cli, String> {
     let mut dir = None;
     let mut environment = None;
     let mut max_age = DEFAULT_MAX_AGE;
+    let mut counts_only = false;
     let mut args = std::env::args().skip(1);
 
     while let Some(arg) = args.next() {
@@ -35,6 +42,7 @@ fn parse() -> Result<Cli, String> {
                 let secs: u64 = text.parse().map_err(|_| "--max-age-secs needs a number")?;
                 max_age = Duration::from_secs(secs);
             }
+            "--counts-only" => counts_only = true,
             flag if flag.starts_with('-') => return Err(format!("unknown flag {flag}")),
             _ if dir.is_none() => dir = Some(arg),
             _ => return Err("only one snapshot directory is accepted".to_owned()),
@@ -45,6 +53,7 @@ fn parse() -> Result<Cli, String> {
         dir: dir.ok_or("missing snapshot directory")?,
         environment: environment.ok_or("--env is required, there is no default")?,
         max_age,
+        counts_only,
     })
 }
 
@@ -58,7 +67,7 @@ fn age_text(age: Duration) -> String {
     }
 }
 
-fn print(frame: &LedgerFrame, root: &Path, max_age: Duration) {
+fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool) {
     let rule = "=".repeat(64);
     println!("{rule}");
     println!("  {}   ferrumdesk ledger, read-only", frame.environment);
@@ -85,17 +94,18 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration) {
         if let Some(scope) = &source.scope {
             println!("     {scope}");
         }
+        let word = source.origin.age_word();
         let age = match (
             source.age(frame.read_at),
             source.freshness(frame.read_at, max_age),
         ) {
-            (Some(age), Freshness::Fresh) => format!("copied {} ago", age_text(age)),
+            (Some(age), Freshness::Fresh) => format!("{word} {} ago", age_text(age)),
             (Some(age), _) => format!(
-                "copied {} ago, STALE (limit {})",
+                "{word} {} ago, STALE (limit {})",
                 age_text(age),
                 age_text(max_age)
             ),
-            (None, _) => "copy time unknown".to_owned(),
+            (None, _) => "age unknown".to_owned(),
         };
         let sequence = source
             .sequence
@@ -103,7 +113,10 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration) {
         let clock = source
             .journal_clock
             .map_or("-".to_owned(), |value| value.to_string());
-        println!("     sequence {sequence}, journal clock {clock}, {age}");
+        println!("     sequence {sequence}, owner clock {clock}, {age}");
+        if let Some(detail) = &source.detail {
+            println!("     {detail}");
+        }
     }
     if frame.sources.is_empty() {
         println!("  none");
@@ -111,6 +124,17 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration) {
 
     for alert in &frame.alerts {
         println!("\nALERT  #{} {}", alert.source, alert.text);
+    }
+
+    if counts_only {
+        println!(
+            "\nROWS  {} balances, {} positions, {} holds, {} working orders. Amounts not printed.",
+            frame.balances.len(),
+            frame.positions.len(),
+            frame.holds.len(),
+            frame.orders.len()
+        );
+        return;
     }
 
     println!("\nBALANCES");
@@ -139,6 +163,20 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration) {
         println!("  no data");
     }
 
+    let totals_only: Vec<usize> = frame
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(_, source)| source.is_loaded() && !source.origin.has_order_detail())
+        .map(|(index, _)| index)
+        .collect();
+    let orders_unknown = !totals_only.is_empty() && totals_only.len() == frame.loaded_sources();
+    let no_orders = if orders_unknown {
+        "  not available: the loaded sources carry wallet totals only"
+    } else {
+        "  none recorded"
+    };
+
     println!("\nHOLDS AND RESERVATIONS");
     for row in &frame.holds {
         let base = row.held_base.as_ref().map_or(String::new(), |held| {
@@ -154,7 +192,7 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration) {
         );
     }
     if frame.holds.is_empty() {
-        println!("  none recorded");
+        println!("{no_orders}");
     }
 
     println!("\nWORKING ORDERS");
@@ -165,7 +203,7 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration) {
         );
     }
     if frame.orders.is_empty() {
-        println!("  none recorded");
+        println!("{no_orders}");
     }
 
     println!("\nFILLS");
@@ -202,7 +240,7 @@ fn main() -> ExitCode {
 
     let source = SnapshotDir::new(&cli.dir, cli.environment);
     let frame = source.read(SystemTime::now());
-    print(&frame, source.root(), cli.max_age);
+    print(&frame, source.root(), cli.max_age, cli.counts_only);
 
     if frame.problems.is_empty() && frame.loaded_sources() == frame.sources.len() {
         ExitCode::SUCCESS

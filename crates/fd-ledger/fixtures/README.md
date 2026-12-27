@@ -1,11 +1,13 @@
 # fd-ledger fixtures
 
-`snapshot-paper/` is a snapshot directory in the layout the desk reads. It
-holds paper data only.
+Two snapshot directories in the layout the desk reads. Both are marked
+paper. Nothing here was generated or edited by ferrumdesk, and nothing here
+is a real balance.
 
-The three journals are byte-for-byte copies of riskrt run artifacts, taken
-from the riskrt tree on 2026-12-26. riskrt wrote them. Nothing here was
-generated or edited by ferrumdesk.
+## snapshot-paper
+
+Three riskrt paper journals, byte-for-byte copies of riskrt run artifacts
+taken from the riskrt tree on 2026-12-26. riskrt wrote them.
 
 | Fixture | Copied from, under `riskrt/artifacts/` |
 | --- | --- |
@@ -13,6 +15,23 @@ generated or edited by ferrumdesk.
 | `gate-run/taker/riskrt.paper` | `dirac-planck-risk/run-15ry8hme/riskrt-state/taker/riskrt.paper` |
 | `paper-bridge/paper.riskp` | `paper-bridge/run.ZXVerS/paper.riskp` |
 
-`SHA256SUMS` lists their digests. Check them from this directory with
-`sha256sum -c SHA256SUMS`. Never edit a journal. To change a fixture, copy a
-new artifact from riskrt and update the digest.
+## snapshot-observation
+
+One pauli observation, a byte-for-byte copy of
+`pauli/crates/pauli-submit/fixtures/desk-observation-v1.json` at pauli
+commit `762db2d`. pauli's `desk_observation fixture` action wrote it. Its
+values are fictional and its environment is `fixture`, so the desk shows it
+as paper and refuses it in live mode.
+
+| Fixture | Copied from |
+| --- | --- |
+| `pauli/coinbase-accounts.json` | `pauli/crates/pauli-submit/fixtures/desk-observation-v1.json` |
+
+No live observation is kept here. Tests that need one build it at run time
+from the fictional values.
+
+## Digests
+
+`SHA256SUMS` lists the digests. Check them from this directory with
+`sha256sum -c SHA256SUMS`. Never edit a fixture. To change one, copy a new
+artifact from its owner and update the digest.

@@ -50,12 +50,36 @@ pub enum Origin {
     /// riskrt's coordinated paper journal, read with riskrt's own
     /// read-only inspection.
     RiskrtPaperJournal,
+    /// pauli's view-only account observation of a live venue.
+    PauliObservation,
+    /// pauli's fictional observation fixture. Never shown as live.
+    PauliFixture,
 }
 
 impl Origin {
     pub const fn label(self) -> &'static str {
         match self {
             Self::RiskrtPaperJournal => "riskrt paper journal",
+            Self::PauliObservation => "pauli view-only observation",
+            Self::PauliFixture => "pauli fixture observation (fictional)",
+        }
+    }
+
+    /// What a source's age is measured from, as a past participle.
+    pub const fn age_word(self) -> &'static str {
+        match self {
+            Self::RiskrtPaperJournal => "copied",
+            Self::PauliObservation | Self::PauliFixture => "observed",
+        }
+    }
+
+    /// Whether the source records individual orders and their holds. An
+    /// observation carries wallet totals only, so the absence of an order
+    /// row from it says nothing about working orders.
+    pub const fn has_order_detail(self) -> bool {
+        match self {
+            Self::RiskrtPaperJournal => true,
+            Self::PauliObservation | Self::PauliFixture => false,
         }
     }
 }
@@ -105,11 +129,18 @@ pub struct SourceReport {
     pub scope: Option<Scope>,
     /// Last journal sequence the owner recorded.
     pub sequence: Option<u64>,
-    /// The owner's own event clock, exactly as recorded. Paper runs can use
-    /// a synthetic clock, so this is shown as is and never used for age.
+    /// The owner's own clock, exactly as recorded. For a journal this is
+    /// its last event time, which paper runs can make synthetic, so it is
+    /// never used for age. For an observation it is the end of the venue
+    /// read in Unix milliseconds.
     pub journal_clock: Option<u64>,
-    /// When the snapshot copy was last written. Age is measured from here.
+    /// The moment age is measured from. For a journal, when the snapshot
+    /// copy was last written. For an observation, when its owner finished
+    /// reading the venue.
     pub modified: Option<SystemTime>,
+    /// One line the owner recorded about the source as a whole, such as
+    /// how many wallets an observation covered.
+    pub detail: Option<String>,
 }
 
 impl SourceReport {
@@ -274,6 +305,7 @@ mod tests {
             sequence: Some(1),
             journal_clock: Some(1004),
             modified,
+            detail: None,
         }
     }
 
