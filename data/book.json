@@ -1,0 +1,137 @@
+{
+  "version": 2,
+  "as_of": "2026-12-26T23:53:45.076462616Z",
+  "positions": [
+    {
+      "id": "8413d576-9b7a-4977-ac89-9b040838ded2",
+      "instrument": "SOFR-10Y",
+      "book": "RATES",
+      "net_quantity": -5000000.0,
+      "avg_price": 0.039,
+      "cash": 0.0,
+      "trade_count": 1,
+      "last_update": "2026-12-26T23:53:32.964126300Z"
+    },
+    {
+      "id": "e3e355f8-7507-44cd-bbdf-7c095978bd20",
+      "instrument": "UST-10Y",
+      "book": "RATES",
+      "net_quantity": 20000000.0,
+      "avg_price": 99.5,
+      "cash": -20209510.86956522,
+      "trade_count": 1,
+      "last_update": "2026-12-26T23:53:32.964299328Z"
+    },
+    {
+      "id": "43182e3f-9ae8-4aa4-9d57-38afca852b82",
+      "instrument": "SWPT-1Y5Y",
+      "book": "RATES",
+      "net_quantity": 50000000.0,
+      "avg_price": 0.0,
+      "cash": 0.0,
+      "trade_count": 1,
+      "last_update": "2026-12-26T23:53:32.964400650Z"
+    },
+    {
+      "id": "e7895434-9250-4a9f-a0cf-ca549cf28f90",
+      "instrument": "SOFR-2Y",
+      "book": "RATES",
+      "net_quantity": -25000000.0,
+      "avg_price": 0.0385,
+      "cash": 0.0,
+      "trade_count": 1,
+      "last_update": "2026-12-26T23:53:32.963781086Z"
+    },
+    {
+      "id": "c44fbefe-b558-49ad-8f71-adc78a5e15dd",
+      "instrument": "SOFR-5Y",
+      "book": "RATES",
+      "net_quantity": 10000000.0,
+      "avg_price": 0.0375,
+      "cash": 0.0,
+      "trade_count": 1,
+      "last_update": "2026-12-26T23:53:32.964004289Z"
+    }
+  ],
+  "trades": [
+    {
+      "id": "331c89c9-c2ad-4bf0-8d96-e7e8bfb46b16",
+      "instrument": "SOFR-2Y",
+      "side": "Sell",
+      "quantity": 25000000.0,
+      "price": 0.0385,
+      "cash": 0.0,
+      "ts": "2026-12-26T23:53:32.963781086Z",
+      "trader": "seed",
+      "book": "RATES"
+    },
+    {
+      "id": "0f3bec89-7aad-4ceb-9418-2ac988fd8c2c",
+      "instrument": "SOFR-5Y",
+      "side": "Buy",
+      "quantity": 10000000.0,
+      "price": 0.0375,
+      "cash": 0.0,
+      "ts": "2026-12-26T23:53:32.964004289Z",
+      "trader": "seed",
+      "book": "RATES"
+    },
+    {
+      "id": "87e638f0-0bc3-4bbc-974b-8b6ff1751d7d",
+      "instrument": "SOFR-10Y",
+      "side": "Sell",
+      "quantity": 5000000.0,
+      "price": 0.039,
+      "cash": 0.0,
+      "ts": "2026-12-26T23:53:32.964126300Z",
+      "trader": "seed",
+      "book": "RATES"
+    },
+    {
+      "id": "bdf7f946-2cbf-4828-b6fb-122fcd9705fa",
+      "instrument": "UST-10Y",
+      "side": "Buy",
+      "quantity": 20000000.0,
+      "price": 99.5,
+      "cash": -20209510.86956522,
+      "ts": "2026-12-26T23:53:32.964299328Z",
+      "trader": "seed",
+      "book": "RATES"
+    },
+    {
+      "id": "1fabf479-8d27-4f1d-95c4-85351a11df18",
+      "instrument": "SWPT-1Y5Y",
+      "side": "Buy",
+      "quantity": 50000000.0,
+      "price": 0.0,
+      "cash": -0.0,
+      "ts": "2026-12-26T23:53:32.964400650Z",
+      "trader": "seed",
+      "book": "RATES"
+    }
+  ],
+  "marks": {
+    "sod": {
+      "8413d576-9b7a-4977-ac89-9b040838ded2": {
+        "position_pv": 0.0,
+        "cash": 0.0
+      },
+      "43182e3f-9ae8-4aa4-9d57-38afca852b82": {
+        "position_pv": 0.0,
+        "cash": 0.0
+      },
+      "e3e355f8-7507-44cd-bbdf-7c095978bd20": {
+        "position_pv": 0.0,
+        "cash": 0.0
+      },
+      "c44fbefe-b558-49ad-8f71-adc78a5e15dd": {
+        "position_pv": 0.0,
+        "cash": 0.0
+      },
+      "e7895434-9250-4a9f-a0cf-ca549cf28f90": {
+        "position_pv": 0.0,
+        "cash": 0.0
+      }
+    }
+  }
+}
