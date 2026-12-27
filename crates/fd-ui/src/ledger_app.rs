@@ -1,0 +1,404 @@
+//! The read-only ledger window.
+//!
+//! A separate application from `DeskApp`. It has no book, no pricer and no
+//! order entry. It shows one environment, paper or live, for its whole life.
+
+use crate::theme::{self, DOWN, MUTED};
+use crate::views::ledger::{self, age_text, LedgerTab, LedgerView};
+use egui::{Color32, RichText};
+use fd_ledger::{Environment, LedgerFrame, LedgerSource, DEFAULT_MAX_AGE};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
+
+const PAPER_BANNER: Color32 = Color32::from_rgb(0x1f, 0x5f, 0xbf);
+const LIVE_BANNER: Color32 = Color32::from_rgb(0xb3, 0x26, 0x1e);
+
+#[derive(Debug, Clone, Copy)]
+pub struct LedgerOptions {
+    /// A source copied longer ago than this is shown as stale.
+    pub max_age: Duration,
+    /// How often the source is read again.
+    pub refresh: Duration,
+}
+
+impl Default for LedgerOptions {
+    fn default() -> Self {
+        Self {
+            max_age: DEFAULT_MAX_AGE,
+            refresh: Duration::from_secs(2),
+        }
+    }
+}
+
+type Latest = Arc<Mutex<Arc<LedgerFrame>>>;
+
+pub struct LedgerApp {
+    environment: Environment,
+    label: String,
+    root: PathBuf,
+    options: LedgerOptions,
+    tab: LedgerTab,
+    latest: Latest,
+    stop: Option<Sender<()>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl LedgerApp {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        source: Box<dyn LedgerSource>,
+        root: PathBuf,
+        options: LedgerOptions,
+    ) -> Self {
+        theme::apply(&cc.egui_ctx);
+        Self::start(cc.egui_ctx.clone(), source, root, options)
+    }
+
+    /// Read once now, then keep reading on a background thread so a slow
+    /// disk never freezes the window.
+    pub fn start(
+        ctx: egui::Context,
+        source: Box<dyn LedgerSource>,
+        root: PathBuf,
+        options: LedgerOptions,
+    ) -> Self {
+        let environment = source.environment();
+        let label = source.label();
+        let latest: Latest = Arc::new(Mutex::new(Arc::new(source.read(SystemTime::now()))));
+        let (stop, stopped) = mpsc::channel::<()>();
+
+        let shared = Arc::clone(&latest);
+        let refresh = options.refresh.max(Duration::from_millis(250));
+        let reader = std::thread::Builder::new()
+            .name("fd-ledger-reader".into())
+            .spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(refresh) {
+                    let frame = Arc::new(source.read(SystemTime::now()));
+                    *shared.lock().unwrap_or_else(PoisonError::into_inner) = frame;
+                    ctx.request_repaint();
+                }
+            })
+            .expect("spawn ledger reader thread");
+
+        Self {
+            environment,
+            label,
+            root,
+            options,
+            tab: LedgerTab::Balances,
+            latest,
+            stop: Some(stop),
+            reader: Some(reader),
+        }
+    }
+
+    /// The most recent frame the reader produced.
+    pub fn frame(&self) -> Arc<LedgerFrame> {
+        Arc::clone(&self.latest.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn select(&mut self, tab: LedgerTab) {
+        self.tab = tab;
+    }
+
+    pub fn shutdown(&mut self) {
+        // Dropping the sender wakes the reader at once.
+        self.stop.take();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+
+    pub fn draw(&mut self, ctx: &egui::Context) {
+        let frame = self.frame();
+        let now = SystemTime::now();
+
+        let (banner, word) = match self.environment {
+            Environment::Paper => (PAPER_BANNER, "PAPER"),
+            Environment::Live => (LIVE_BANNER, "LIVE"),
+        };
+        egui::TopBottomPanel::top("ledger-banner")
+            .frame(egui::Frame::none().fill(banner).inner_margin(6.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(word)
+                            .size(20.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.label(
+                        RichText::new("read-only ledger view. No orders can be sent from here.")
+                            .color(Color32::WHITE),
+                    );
+                });
+            });
+
+        egui::TopBottomPanel::top("ledger-tabs").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("ferrumdesk");
+                ui.separator();
+                for tab in LedgerTab::ALL {
+                    ui.selectable_value(&mut self.tab, tab, tab.label());
+                }
+            });
+            for problem in &frame.problems {
+                ui.colored_label(DOWN, format!("PROBLEM: {problem}"));
+            }
+            for alert in &frame.alerts {
+                ui.colored_label(DOWN, format!("ALERT #{}: {}", alert.source, alert.text));
+            }
+        });
+
+        egui::TopBottomPanel::bottom("ledger-status").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(self.label.as_str());
+                ui.separator();
+                let loaded = frame.loaded_sources();
+                let total = frame.sources.len();
+                let color = if loaded == total && total > 0 {
+                    MUTED
+                } else {
+                    DOWN
+                };
+                ui.colored_label(color, format!("{loaded} of {total} sources loaded"));
+                ui.separator();
+                match now.duration_since(frame.read_at) {
+                    Ok(age) if age <= self.options.refresh * 3 + Duration::from_secs(2) => {
+                        ui.colored_label(MUTED, format!("read {} ago", age_text(age)));
+                    }
+                    Ok(age) => {
+                        ui.colored_label(
+                            DOWN,
+                            format!("last read {} ago, reader is behind", age_text(age)),
+                        );
+                    }
+                    Err(_) => {
+                        ui.colored_label(DOWN, "read time is in the future, check the clock");
+                    }
+                }
+                ui.separator();
+                ui.colored_label(
+                    MUTED,
+                    format!(
+                        "re-read every {}, stale after {}",
+                        age_text(self.options.refresh),
+                        age_text(self.options.max_age)
+                    ),
+                );
+            });
+        });
+
+        let view = LedgerView {
+            frame: &frame,
+            root: &self.root,
+            now,
+            max_age: self.options.max_age,
+        };
+        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
+            LedgerTab::Balances => ledger::balances(ui, &view),
+            LedgerTab::Positions => ledger::positions(ui, &view),
+            LedgerTab::Holds => ledger::holds(ui, &view),
+            LedgerTab::Orders => ledger::orders(ui, &view),
+            LedgerTab::Fills => ledger::fills(ui, &view),
+            LedgerTab::Sources => ledger::sources(ui, &view),
+        });
+
+        // Keep ages ticking between reads.
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+impl eframe::App for LedgerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown();
+    }
+}
+
+impl Drop for LedgerApp {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fd_ledger::SnapshotDir;
+    use std::path::Path;
+
+    fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fd-ledger/fixtures/snapshot-paper")
+    }
+
+    const DATA_TABS: [LedgerTab; 4] = [
+        LedgerTab::Balances,
+        LedgerTab::Positions,
+        LedgerTab::Holds,
+        LedgerTab::Orders,
+    ];
+
+    fn app_with(
+        root: PathBuf,
+        environment: Environment,
+        max_age: Duration,
+    ) -> (egui::Context, LedgerApp) {
+        let ctx = egui::Context::default();
+        let source = Box::new(SnapshotDir::new(root.clone(), environment));
+        let options = LedgerOptions {
+            max_age,
+            ..LedgerOptions::default()
+        };
+        let app = LedgerApp::start(ctx.clone(), source, root, options);
+        (ctx, app)
+    }
+
+    /// Ten years, so the age of the fixture files never matters.
+    fn app(root: PathBuf, environment: Environment) -> (egui::Context, LedgerApp) {
+        app_with(root, environment, Duration::from_secs(315_360_000))
+    }
+
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            _ => {}
+        }
+    }
+
+    /// Draw one tab without a window and return every piece of text painted.
+    fn painted(ctx: &egui::Context, app: &mut LedgerApp, tab: LedgerTab) -> Vec<String> {
+        app.select(tab);
+        let mut texts = Vec::new();
+        // Two passes: tables settle their layout on the second.
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1700.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| app.draw(ctx));
+            texts.clear();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+        }
+        texts
+    }
+
+    fn shows(texts: &[String], needle: &str) -> bool {
+        texts.iter().any(|text| text.contains(needle))
+    }
+
+    #[test]
+    fn every_tab_draws_the_paper_fixture_with_its_label_source_and_age() {
+        let (ctx, mut app) = app(fixture(), Environment::Paper);
+
+        for tab in LedgerTab::ALL {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "PAPER"), "{tab:?} lost the banner");
+            assert!(!shows(&texts, "LIVE"), "{tab:?} shows a live label");
+            assert!(shows(&texts, "3 of 3 sources loaded"), "{tab:?}");
+            assert!(!shows(&texts, "PROBLEM"), "{tab:?}: {texts:?}");
+        }
+
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        for expected in ["6.40", "13.60", "79.80", "50.50", "29.30"] {
+            assert!(shows(&balances, expected), "balances miss {expected}");
+        }
+        assert!(shows(&balances, "riskrt paper journal"));
+        assert!(shows(&balances, "paper-bridge"));
+        assert!(shows(&balances, "Copy age"));
+
+        let positions = painted(&ctx, &mut app, LedgerTab::Positions);
+        assert!(shows(&positions, "0.00004000"));
+        assert!(shows(&positions, "0.00040000"));
+        assert!(shows(&positions, "BTC-USD"));
+
+        let holds = painted(&ctx, &mut app, LedgerTab::Holds);
+        assert!(shows(&holds, "order-2"));
+        assert!(shows(&holds, "100,000"));
+        assert!(shows(&holds, "USD 50.50"));
+
+        let orders = painted(&ctx, &mut app, LedgerTab::Orders);
+        assert!(shows(&orders, "order-2"));
+        assert!(shows(&orders, "reserved at riskrt"));
+
+        let fills = painted(&ctx, &mut app, LedgerTab::Fills);
+        assert!(shows(&fills, "Fills are not available"));
+
+        let sources = painted(&ctx, &mut app, LedgerTab::Sources);
+        assert!(shows(&sources, "loaded"));
+        assert!(shows(&sources, "paper-account-001"));
+
+        app.shutdown();
+    }
+
+    #[test]
+    fn every_data_view_names_its_source_and_marks_old_copies_stale() {
+        let (ctx, mut fresh) = app(fixture(), Environment::Paper);
+        let (stale_ctx, mut stale) = app_with(fixture(), Environment::Paper, Duration::ZERO);
+
+        for tab in DATA_TABS {
+            let texts = painted(&ctx, &mut fresh, tab);
+            assert!(
+                shows(&texts, "riskrt paper journal"),
+                "{tab:?} has no source"
+            );
+            assert!(shows(&texts, "Copy age"), "{tab:?} has no age column");
+            assert!(!shows(&texts, "STALE"), "{tab:?} calls a fresh copy stale");
+
+            let texts = painted(&stale_ctx, &mut stale, tab);
+            assert!(shows(&texts, "STALE"), "{tab:?} hides a stale copy");
+        }
+        let texts = painted(&stale_ctx, &mut stale, LedgerTab::Sources);
+        assert!(shows(&texts, "STALE"));
+
+        fresh.shutdown();
+        stale.shutdown();
+    }
+
+    #[test]
+    fn live_window_on_a_paper_snapshot_shows_the_problem_and_no_numbers() {
+        let (ctx, mut app) = app(fixture(), Environment::Live);
+
+        for tab in LedgerTab::ALL {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "LIVE"), "{tab:?} lost the banner");
+            assert!(!shows(&texts, "PAPER"), "{tab:?} shows a paper label");
+            assert!(shows(&texts, "PROBLEM"), "{tab:?}");
+            assert!(shows(&texts, "marked paper"), "{tab:?}");
+            assert!(shows(&texts, "0 of 0 sources loaded"), "{tab:?}");
+            for number in ["6.40", "13.60", "79.80", "0.00004000"] {
+                assert!(!shows(&texts, number), "{tab:?} shows {number}");
+            }
+        }
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        assert!(shows(&balances, "No data"));
+
+        app.shutdown();
+    }
+
+    #[test]
+    fn missing_snapshot_is_stated_on_every_tab() {
+        let root = fixture().join("no-such-snapshot");
+        let (ctx, mut app) = app(root, Environment::Paper);
+
+        for tab in LedgerTab::ALL {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "PROBLEM"), "{tab:?}");
+            assert!(shows(&texts, "missing"), "{tab:?}");
+        }
+
+        app.shutdown();
+    }
+}

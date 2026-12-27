@@ -12,6 +12,7 @@ fd-market.workspace = true
 fd-pricing.workspace = true
 fd-portfolio.workspace = true
 fd-engine.workspace = true
+fd-ledger.workspace = true
 egui.workspace = true
 eframe.workspace = true
 egui_extras.workspace = true

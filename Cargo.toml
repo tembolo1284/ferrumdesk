@@ -17,6 +17,7 @@ fd-pricing   = { path = "crates/fd-pricing" }
 fd-portfolio = { path = "crates/fd-portfolio" }
 fd-engine    = { path = "crates/fd-engine" }
 fd-ui        = { path = "crates/fd-ui" }
+fd-ledger    = { path = "crates/fd-ledger" }
 
 fq-core  = { path = "../ferrumquant/crates/fq-core" }
 fq-rates = { path = "../ferrumquant/crates/fq-rates" }

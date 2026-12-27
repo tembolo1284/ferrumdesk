@@ -10,24 +10,39 @@ use fd_portfolio::{Book, Marks};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// ferrumdesk [config_dir] [--throttle-ms N] [--tick-ms N] [--no-seed]
+const USAGE: &str = "\
+ferrumdesk [config_dir] [--throttle-ms N] [--tick-ms N] [--no-seed]
+    Local rates desk with its own engine and sim feed. This is the default.
+
+ferrumdesk --ledger <snapshot-dir> --env paper|live [--max-age-secs N] [--refresh-secs N]
+    Read-only crypto ledger view of a snapshot directory. --env is required.";
+
 struct Cli {
     config_dir: String,
     throttle_ms: Option<u64>,
     tick_ms: Option<u64>,
     seed: bool,
+    ledger: Option<String>,
+    env: Option<String>,
+    max_age_secs: Option<u64>,
+    refresh_secs: Option<u64>,
 }
 
 fn parse_cli() -> Result<Cli> {
-    let mut cli = Cli { config_dir: "config".into(), throttle_ms: None, tick_ms: None, seed: true };
+    let mut cli = Cli { config_dir: "config".into(), throttle_ms: None, tick_ms: None, seed: true,
+                        ledger: None, env: None, max_age_secs: None, refresh_secs: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--throttle-ms" => cli.throttle_ms = Some(args.next().ok_or_else(|| anyhow::anyhow!("--throttle-ms needs a value"))?.parse()?),
             "--tick-ms" => cli.tick_ms = Some(args.next().ok_or_else(|| anyhow::anyhow!("--tick-ms needs a value"))?.parse()?),
             "--no-seed" => cli.seed = false,
+            "--ledger" => cli.ledger = Some(args.next().ok_or_else(|| anyhow::anyhow!("--ledger needs a snapshot directory"))?),
+            "--env" => cli.env = Some(args.next().ok_or_else(|| anyhow::anyhow!("--env needs paper or live"))?),
+            "--max-age-secs" => cli.max_age_secs = Some(args.next().ok_or_else(|| anyhow::anyhow!("--max-age-secs needs a value"))?.parse()?),
+            "--refresh-secs" => cli.refresh_secs = Some(args.next().ok_or_else(|| anyhow::anyhow!("--refresh-secs needs a value"))?.parse()?),
             "-h" | "--help" => {
-                println!("ferrumdesk [config_dir] [--throttle-ms N] [--tick-ms N] [--no-seed]");
+                println!("{USAGE}");
                 std::process::exit(0);
             }
             s if s.starts_with('-') => anyhow::bail!("unknown flag {s}"),
@@ -37,11 +52,40 @@ fn parse_cli() -> Result<Cli> {
     Ok(cli)
 }
 
+/// Read-only ledger mode. Starts no engine, loads no book and never writes.
+fn run_ledger(dir: &str, cli: &Cli) -> Result<()> {
+    let word = cli.env.as_deref()
+        .ok_or_else(|| anyhow::anyhow!("--ledger needs --env paper or --env live. There is no default."))?;
+    let environment = fd_ledger::Environment::parse(word)
+        .ok_or_else(|| anyhow::anyhow!("--env must be paper or live, got {word}"))?;
+    let defaults = fd_ui::LedgerOptions::default();
+    let options = fd_ui::LedgerOptions {
+        max_age: cli.max_age_secs.map_or(defaults.max_age, Duration::from_secs),
+        refresh: cli.refresh_secs.map_or(defaults.refresh, |s| Duration::from_secs(s.max(1))),
+    };
+    let root = std::path::PathBuf::from(dir);
+    tracing::info!(snapshot = %root.display(), environment = environment.word(), "starting read-only ledger view");
+
+    let source = Box::new(fd_ledger::SnapshotDir::new(root.clone(), environment));
+    let title = format!("ferrumdesk [{}] read-only ledger", environment.label());
+    let opts = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default().with_inner_size([1400.0, 820.0]).with_title(title.clone()),
+        ..Default::default()
+    };
+    eframe::run_native(&title, opts, Box::new(move |cc| {
+        Ok(Box::new(fd_ui::LedgerApp::new(cc, source, root, options)))
+    })).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).init();
 
     let cli = parse_cli()?;
+    if let Some(dir) = &cli.ledger { return run_ledger(dir, &cli); }
+    if cli.env.is_some() || cli.max_age_secs.is_some() || cli.refresh_secs.is_some() {
+        anyhow::bail!("--env, --max-age-secs and --refresh-secs only apply with --ledger");
+    }
     let mut desk = config::load_desk(format!("{}/desk.toml", cli.config_dir))?;
     if let Some(t) = cli.throttle_ms { desk.throttle_ms = t; }
     if let Some(t) = cli.tick_ms {
