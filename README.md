@@ -69,6 +69,21 @@ product, then the gross line. A breached limit and a product riskrt could
 not measure are stated in red. Wallets outside the summary are named. The
 desk computes none of these numbers.
 
+### One command for the live desk
+
+    scripts/desk-live.sh
+
+It builds what is needed, starts pauli's watcher with marks for BTC, ETH and
+SOL, starts riskrt's exposure watcher, and opens the LIVE window. Closing
+the window stops the watchers it started. A watcher that is already
+publishing into the snapshot directory is left alone.
+
+`--no-desk` runs the watchers only, and `--check` says what would be started
+without starting anything. Paths, products and the interval are environment
+variables, listed by `scripts/desk-live.sh --help`. The script never reads
+the key file. It passes the path to pauli. Watcher output goes to
+`~/desk-snapshots/logs`, and those lines carry no amounts.
+
 ### Paper journals from riskrt
 
 Copy riskrt paper journals into a snapshot with:
@@ -120,6 +135,7 @@ prints the same data as text. Add `--counts-only` to leave out every amount.
     cargo test --workspace
     cargo clippy --workspace --all-targets -- -D warnings
     cargo fmt -p fd-ledger -- --check
+    scripts/desk-live-test.sh
 
 The older crates are not rustfmt-formatted yet. Do not run `cargo fmt --all`
 here: it also reformats the path dependencies in riskrt and ferrumquant.

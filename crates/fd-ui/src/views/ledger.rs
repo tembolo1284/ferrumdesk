@@ -332,7 +332,14 @@ impl LedgerView<'_> {
 }
 
 fn table(ui: &mut egui::Ui, columns: &[(&str, f32)], rows: impl FnOnce(TableBody<'_>)) {
-    let mut builder = TableBuilder::new(ui).striped(true).resizable(true);
+    // Each table remembers its own column widths, under its column titles.
+    // Without this every tab shares one set, and a tab opened later takes
+    // the widths of the one opened first.
+    let titles: Vec<&str> = columns.iter().map(|(title, _)| *title).collect();
+    let mut builder = TableBuilder::new(ui)
+        .id_salt(titles)
+        .striped(true)
+        .resizable(true);
     for (index, (_, width)) in columns.iter().enumerate() {
         builder = builder.column(if index + 1 == columns.len() {
             Column::remainder()

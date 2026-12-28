@@ -297,6 +297,37 @@ mod tests {
         texts
     }
 
+    /// Where each piece of text on a tab starts, from the left edge.
+    fn painted_at(ctx: &egui::Context, app: &mut LedgerApp, tab: LedgerTab) -> Vec<(String, f32)> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    out.push((text.galley.text().to_owned(), text.pos.x));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+                _ => {}
+            }
+        }
+
+        app.select(tab);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1700.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| app.draw(ctx));
+            texts.clear();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+        }
+        texts
+    }
+
     fn shows(texts: &[String], needle: &str) -> bool {
         texts.iter().any(|text| text.contains(needle))
     }
@@ -876,5 +907,34 @@ mod tests {
         assert!(shows(&risk, "desk_exposure"));
         bare.shutdown();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_tab_keeps_its_own_column_widths_whatever_was_opened_first() {
+        let left = |texts: &[(String, f32)], header: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| text == header)
+                .map(|(_, x)| *x)
+                .unwrap_or_else(|| panic!("no {header} header: {texts:?}"))
+        };
+
+        // Positions opened first lays its columns out as written.
+        let (ctx, mut first) = app(observation_fixture(), Environment::Paper);
+        let alone = painted_at(&ctx, &mut first, LedgerTab::Positions);
+        first.shutdown();
+
+        // Opened after Balances, which has as many columns but other
+        // widths, it must look the same.
+        let (ctx, mut second) = app(observation_fixture(), Environment::Paper);
+        let balances = painted_at(&ctx, &mut second, LedgerTab::Balances);
+        let after = painted_at(&ctx, &mut second, LedgerTab::Positions);
+        second.shutdown();
+
+        for header in ["Product", "Total", "Held", "Available", "Source", "Age"] {
+            assert_eq!(left(&alone, header), left(&after, header), "{header}");
+        }
+        // The two tabs really do differ, so the check above means something.
+        assert_ne!(left(&balances, "Total"), left(&alone, "Total"));
     }
 }
