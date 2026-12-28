@@ -422,6 +422,10 @@ pub struct LedgerFrame {
     pub alerts: Vec<Alert>,
     pub balances: Vec<BalanceRow>,
     pub positions: Vec<PositionRow>,
+    /// Wallets the venue reports as not ready to trade, with the amounts
+    /// it reports for them. Kept apart from `positions`: they are shown
+    /// flagged and are part of no other number.
+    pub not_ready: Vec<PositionRow>,
     pub holds: Vec<HoldRow>,
     pub orders: Vec<OrderRow>,
     pub fills: Section<FillRow>,
@@ -442,6 +446,7 @@ impl LedgerFrame {
             alerts: Vec::new(),
             balances: Vec::new(),
             positions: Vec::new(),
+            not_ready: Vec::new(),
             holds: Vec::new(),
             orders: Vec::new(),
             fills: Section::Unavailable("no source provides fills yet".to_owned()),

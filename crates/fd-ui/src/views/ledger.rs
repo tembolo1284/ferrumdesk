@@ -394,16 +394,32 @@ pub fn balances(ui: &mut egui::Ui, view: &LedgerView<'_>) {
 }
 
 pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
-    if view.frame.positions.is_empty() {
+    let frame = view.frame;
+    if frame.positions.is_empty() && frame.not_ready.is_empty() {
         return view.nothing(ui, "positions");
     }
     ui.colored_label(
         MUTED,
         "Quantities in base units. No prices or values are shown here.",
     );
+    if !frame.not_ready.is_empty() {
+        let named: Vec<&str> = frame
+            .not_ready
+            .iter()
+            .map(|line| line.product.as_str())
+            .collect();
+        ui.colored_label(
+            DOWN,
+            format!(
+                "Not ready to trade at the venue: {}. The amounts are the venue's own, \
+                 shown in red, and are part of no risk number.",
+                named.join(", ")
+            ),
+        );
+    }
     cut_note(
         ui,
-        view.frame.positions.iter().any(|line| {
+        frame.positions.iter().chain(&frame.not_ready).any(|line| {
             [line.total, line.held, line.available]
                 .iter()
                 .any(|amount| quantity(*amount).cut)
@@ -419,13 +435,23 @@ pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
-        for line in &view.frame.positions {
+        for line in &frame.positions {
             body.row(ROW, |mut row| {
                 cell(&mut row, view.account(line.source));
                 cell(&mut row, line.product.as_str());
                 amount_cell(&mut row, "", &quantity(line.total), "", None);
                 amount_cell(&mut row, "", &quantity(line.held), "", Some(MUTED));
                 amount_cell(&mut row, "", &quantity(line.available), "", None);
+                view.provenance(&mut row, line.source);
+            });
+        }
+        for line in &frame.not_ready {
+            body.row(ROW, |mut row| {
+                cell(&mut row, view.account(line.source));
+                cell_colored(&mut row, line.product.as_str(), Some(DOWN));
+                amount_cell(&mut row, "", &quantity(line.total), "", Some(DOWN));
+                amount_cell(&mut row, "", &quantity(line.held), "", Some(DOWN));
+                amount_cell(&mut row, "", &quantity(line.available), "", Some(DOWN));
                 view.provenance(&mut row, line.source);
             });
         }

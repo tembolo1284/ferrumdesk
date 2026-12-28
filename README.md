@@ -51,7 +51,9 @@ USD is shown under Balances and every other wallet under Positions, each
 with total, held and available as pauli recorded them. Age runs from the
 moment pauli finished reading the venue. If the watcher stops, the rows turn
 STALE after `--max-age-secs` (default 120). A wallet pauli could not read is
-raised as an alert and its balance is not shown.
+raised as an alert and its balance is not shown. A wallet the venue reports
+as not ready to trade is shown under Positions in red when pauli gives its
+amounts. It is part of no risk number.
 
 Add `--marks BTC-USD,ETH-USD,SOL-USD` to that pauli command to publish
 prices as well. They appear on the Marks tab as bid and ask from the venue's

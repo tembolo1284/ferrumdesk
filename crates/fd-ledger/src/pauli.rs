@@ -82,6 +82,14 @@ struct Unreadable {
     currency: String,
     account_hash: String,
     reason: String,
+    /// The venue's amounts for a wallet it reports as not ready to trade.
+    /// All three are given together or not at all.
+    #[serde(default)]
+    available: Option<String>,
+    #[serde(default)]
+    held: Option<String>,
+    #[serde(default)]
+    total: Option<String>,
 }
 
 /// One wallet with its three amounts at one common scale.
@@ -104,6 +112,8 @@ struct Observation {
     alerts: Vec<String>,
     cash: Vec<Row>,
     positions: Vec<Row>,
+    /// Wallets that are not ready to trade but whose amounts pauli gave.
+    not_ready: Vec<Row>,
 }
 
 /// What a pauli file turned out to hold.
@@ -184,6 +194,15 @@ fn apply(
     frame
         .positions
         .extend(observation.positions.into_iter().map(|row| PositionRow {
+            source,
+            product: row.currency,
+            total: row.total,
+            held: row.held,
+            available: row.available,
+        }));
+    frame
+        .not_ready
+        .extend(observation.not_ready.into_iter().map(|row| PositionRow {
             source,
             product: row.currency,
             total: row.total,
@@ -282,10 +301,24 @@ fn observation(body: Value) -> Result<Observation, String> {
     }
 
     let mut alerts = Vec::new();
+    let mut not_ready = Vec::new();
+    let mut hidden = 0_usize;
     for entry in &body.unreadable_accounts {
         if !is_currency(&entry.currency) || !is_hash(&entry.account_hash) {
             return Err("invalid unreadable wallet entry".to_owned());
         }
+        match (&entry.available, &entry.held, &entry.total) {
+            (None, None, None) => {}
+            // The amounts are shown, flagged, so the wallet needs no alert.
+            (Some(available), Some(held), Some(total)) => {
+                let row = amounts(&entry.currency, available, held, total)
+                    .ok_or_else(|| format!("inconsistent {} wallet amounts", entry.currency))?;
+                not_ready.push(row);
+                continue;
+            }
+            _ => return Err("invalid unreadable wallet entry".to_owned()),
+        }
+        hidden += 1;
         if alerts.len() < MAX_ALERTS {
             alerts.push(format!(
                 "pauli could not read the {} wallet {}: {}. Its balance is not shown.",
@@ -295,12 +328,16 @@ fn observation(body: Value) -> Result<Observation, String> {
             ));
         }
     }
-    if unreadable > MAX_ALERTS {
+    if hidden > MAX_ALERTS {
         alerts.push(format!(
             "pauli could not read {} more wallets. Their balances are not shown.",
-            unreadable - MAX_ALERTS
+            hidden - MAX_ALERTS
         ));
     }
+    let flagged = match not_ready.len() {
+        0 => String::new(),
+        count => format!(", {count} of them not ready with amounts shown"),
+    };
 
     Ok(Observation {
         environment,
@@ -312,12 +349,13 @@ fn observation(body: Value) -> Result<Observation, String> {
         },
         observed_end_ms: body.observed_end_ms,
         detail: format!(
-            "{} wallets observed: {listed} with a balance, {} empty, {} inactive, {unreadable} unreadable",
+            "{} wallets observed: {listed} with a balance, {} empty, {} inactive, {unreadable} unreadable{flagged}",
             body.accounts_observed, body.zero_balance_accounts, body.inactive_accounts
         ),
         alerts,
         cash,
         positions,
+        not_ready,
     })
 }
 
@@ -339,9 +377,18 @@ fn rows(wallets: &[Wallet], cash_currency: &str, cash: bool) -> Result<Vec<Row>,
 /// Bring a wallet's three amounts to one scale and check that the total is
 /// exactly available plus held. An empty wallet is never listed.
 fn row(wallet: &Wallet) -> Option<Row> {
-    let available = Decimal::parse(&wallet.available)?;
-    let held = Decimal::parse(&wallet.held)?;
-    let total = Decimal::parse(&wallet.total)?;
+    amounts(
+        &wallet.currency,
+        &wallet.available,
+        &wallet.held,
+        &wallet.total,
+    )
+}
+
+fn amounts(currency: &str, available: &str, held: &str, total: &str) -> Option<Row> {
+    let available = Decimal::parse(available)?;
+    let held = Decimal::parse(held)?;
+    let total = Decimal::parse(total)?;
     let scale = available.scale.max(held.scale).max(total.scale);
 
     let available = available.atoms_at(scale)?;
@@ -352,7 +399,7 @@ fn row(wallet: &Wallet) -> Option<Row> {
     }
 
     Some(Row {
-        currency: wallet.currency.clone(),
+        currency: currency.to_owned(),
         total: Amount::new(total, scale)?,
         held: Amount::new(held, scale)?,
         available: Amount::new(available, scale)?,
@@ -698,6 +745,58 @@ mod tests {
             "body": body,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_not_ready_wallet_with_amounts_is_kept_apart_and_needs_no_alert() {
+        let mut body = live_body();
+        let hash = "ab".repeat(32);
+        let not_ready = |extra: Value| {
+            let mut entry = json!({
+                "currency": "CLV",
+                "account_hash": hash,
+                "reason": "account is not ready",
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                entry[key] = value.clone();
+            }
+            entry
+        };
+        body["unreadable_accounts"] = json!([
+            not_ready(json!({"available": "12.5", "held": "0.25", "total": "12.75"})),
+            {"currency": "SOL", "account_hash": hash, "reason": "account is not ready"},
+        ]);
+        body["accounts_observed"] = json!(7);
+
+        let observation = parse(&seal(&body)).unwrap();
+        // Only the wallet without amounts is an alert.
+        assert_eq!(observation.alerts.len(), 1);
+        assert!(observation.alerts[0].contains("the SOL wallet"));
+        // The amounts are exact, and are not mixed into the positions.
+        assert_eq!(observation.positions.len(), 2);
+        assert_eq!(observation.not_ready.len(), 1);
+        let row = &observation.not_ready[0];
+        assert_eq!(row.currency, "CLV");
+        assert_eq!(row.total.to_string(), "12.75");
+        assert_eq!(row.held.to_string(), "0.25");
+        assert_eq!(row.available.to_string(), "12.50");
+        assert!(observation
+            .detail
+            .ends_with("2 unreadable, 1 of them not ready with amounts shown"));
+
+        // Amounts come all together or not at all, and must add up.
+        for bad in [
+            json!({"total": "12.75"}),
+            json!({"available": "12.5", "held": "0.25"}),
+            json!({"available": "12.5", "held": "0.25", "total": "12.76"}),
+            json!({"available": "0", "held": "0", "total": "0"}),
+            json!({"available": "12.5", "held": "0.25", "total": "-12.75"}),
+            json!({"available": "12.5", "held": "0.25", "total": "12.75", "note": "x"}),
+        ] {
+            body["unreadable_accounts"] = json!([not_ready(bad.clone())]);
+            body["accounts_observed"] = json!(6);
+            assert!(parse(&seal(&body)).is_err(), "{bad}");
+        }
     }
 
     #[test]

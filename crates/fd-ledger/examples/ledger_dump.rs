@@ -165,7 +165,13 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
             row.source, row.product, row.total, row.held, row.available
         );
     }
-    if frame.positions.is_empty() {
+    for row in &frame.not_ready {
+        println!(
+            "  #{} {}  total {}  held {}  available {}  NOT READY TO TRADE",
+            row.source, row.product, row.total, row.held, row.available
+        );
+    }
+    if frame.positions.is_empty() && frame.not_ready.is_empty() {
         println!("  no data");
     }
 

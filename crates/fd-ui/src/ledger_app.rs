@@ -910,6 +910,52 @@ mod tests {
     }
 
     #[test]
+    fn a_not_ready_wallet_with_amounts_is_a_flagged_row_and_not_an_alert() {
+        let hash = "cd".repeat(32);
+        let root = live_snapshot_with("not-ready", Duration::from_secs(5), |body| {
+            body["unreadable_accounts"] = serde_json::json!([
+                {
+                    "currency": "CLV",
+                    "account_hash": hash,
+                    "reason": "account is not ready",
+                    "available": "12.5",
+                    "held": "0",
+                    "total": "12.5",
+                },
+                {"currency": "DNT", "account_hash": hash, "reason": "account is not ready"},
+            ]);
+            let observed = body["accounts_observed"].as_u64().unwrap();
+            body["accounts_observed"] = (observed + 2).into();
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let positions = painted(&ctx, &mut app, LedgerTab::Positions);
+        for expected in [
+            "LIVE",
+            "Not ready to trade at the venue: CLV.",
+            "CLV",
+            "12.50000000",
+            // The wallet without amounts is still an alert, on every tab.
+            "pauli could not read the DNT wallet",
+        ] {
+            assert!(
+                shows(&positions, expected),
+                "positions misses {expected}: {positions:?}"
+            );
+        }
+        // The one with amounts is shown, so nothing says it is hidden.
+        assert!(!shows(&positions, "could not read the CLV wallet"));
+
+        // It is a position only: no cash row and no risk line.
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        assert!(!shows(&balances, "12.50"), "{balances:?}");
+        assert!(!shows(&balances, "Not ready to trade"));
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_tab_keeps_its_own_column_widths_whatever_was_opened_first() {
         let left = |texts: &[(String, f32)], header: &str| {
             texts
