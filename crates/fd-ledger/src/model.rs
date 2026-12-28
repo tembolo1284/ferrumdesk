@@ -58,6 +58,10 @@ pub enum Origin {
     PauliMarks,
     /// pauli's fictional marks fixture. Never shown as live.
     PauliMarksFixture,
+    /// riskrt's exposure summary for a live venue.
+    RiskrtExposure,
+    /// riskrt's fictional exposure fixture. Never shown as live.
+    RiskrtExposureFixture,
 }
 
 impl Origin {
@@ -68,6 +72,8 @@ impl Origin {
             Self::PauliFixture => "pauli fixture observation (fictional)",
             Self::PauliMarks => "pauli public marks",
             Self::PauliMarksFixture => "pauli fixture marks (fictional)",
+            Self::RiskrtExposure => "riskrt exposure summary",
+            Self::RiskrtExposureFixture => "riskrt fixture exposure (fictional)",
         }
     }
 
@@ -78,16 +84,22 @@ impl Origin {
             Self::PauliObservation
             | Self::PauliFixture
             | Self::PauliMarks
-            | Self::PauliMarksFixture => "observed",
+            | Self::PauliMarksFixture
+            | Self::RiskrtExposure
+            | Self::RiskrtExposureFixture => "observed",
         }
     }
 
     /// Whether the source records an account: balances, positions, holds
-    /// or orders. Marks are market data and record no account.
+    /// or orders. Marks are market data and an exposure summary is a
+    /// measurement, so neither records an account.
     pub const fn is_ledger(self) -> bool {
         match self {
             Self::RiskrtPaperJournal | Self::PauliObservation | Self::PauliFixture => true,
-            Self::PauliMarks | Self::PauliMarksFixture => false,
+            Self::PauliMarks
+            | Self::PauliMarksFixture
+            | Self::RiskrtExposure
+            | Self::RiskrtExposureFixture => false,
         }
     }
 
@@ -100,7 +112,9 @@ impl Origin {
             Self::PauliObservation
             | Self::PauliFixture
             | Self::PauliMarks
-            | Self::PauliMarksFixture => false,
+            | Self::PauliMarksFixture
+            | Self::RiskrtExposure
+            | Self::RiskrtExposureFixture => false,
         }
     }
 }
@@ -295,6 +309,92 @@ pub struct MissingMark {
     pub reason: String,
 }
 
+/// One product riskrt measured against a limit, exactly as riskrt recorded
+/// it. The desk computes none of these numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExposureRow {
+    pub source: usize,
+    pub product: String,
+    pub limit: Amount,
+    pub state: ExposureState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExposureState {
+    Measured(Box<ExposureMeasure>),
+    /// riskrt could not measure the product. It is not zero.
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExposureMeasure {
+    pub quantity: Amount,
+    /// The price riskrt valued the quantity at.
+    pub mark: Amount,
+    pub value: Amount,
+    /// Value as a share of the limit, in basis points, rounded up.
+    pub utilization_bps: u64,
+    pub headroom: Amount,
+    pub excess: Amount,
+    pub breached: bool,
+    /// Share of the measured gross. Absent when the gross is unknown.
+    pub concentration_bps: Option<u64>,
+    /// The oldest evidence the line rests on.
+    pub as_of: Option<SystemTime>,
+}
+
+impl ExposureRow {
+    pub fn measure(&self) -> Option<&ExposureMeasure> {
+        match &self.state {
+            ExposureState::Measured(measure) => Some(measure),
+            ExposureState::Unknown(_) => None,
+        }
+    }
+
+    pub fn age(&self, now: SystemTime) -> Option<Duration> {
+        now.duration_since(self.measure()?.as_of?).ok()
+    }
+
+    pub fn freshness(&self, now: SystemTime, max_age: Duration) -> Freshness {
+        match self.age(now) {
+            Some(age) if age <= max_age => Freshness::Fresh,
+            Some(_) => Freshness::Stale,
+            None => Freshness::Unknown,
+        }
+    }
+}
+
+/// The covered products together, against the gross limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrossRow {
+    pub source: usize,
+    pub limit: Amount,
+    pub state: GrossState,
+    /// The oldest evidence any measured line rests on.
+    pub as_of: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrossState {
+    Measured {
+        value: Amount,
+        utilization_bps: u64,
+        headroom: Amount,
+        excess: Amount,
+        breached: bool,
+    },
+    /// A covered product is unknown, so riskrt states no total.
+    Unknown(String),
+}
+
+/// A wallet that no number in the exposure summary covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideRow {
+    pub source: usize,
+    pub currency: String,
+    pub reason: String,
+}
+
 /// A view's contents, or a plain statement that no source provides them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Section<T> {
@@ -327,6 +427,9 @@ pub struct LedgerFrame {
     pub fills: Section<FillRow>,
     pub marks: Vec<MarkRow>,
     pub missing_marks: Vec<MissingMark>,
+    pub exposure: Vec<ExposureRow>,
+    pub exposure_gross: Vec<GrossRow>,
+    pub exposure_outside: Vec<OutsideRow>,
 }
 
 impl LedgerFrame {
@@ -344,6 +447,9 @@ impl LedgerFrame {
             fills: Section::Unavailable("no source provides fills yet".to_owned()),
             marks: Vec::new(),
             missing_marks: Vec::new(),
+            exposure: Vec::new(),
+            exposure_gross: Vec::new(),
+            exposure_outside: Vec::new(),
         }
     }
 

@@ -1,0 +1,436 @@
+//! Reads riskrt's exposure summary through a snapshot directory.
+//!
+//! The paper fixture is riskrt's own fictional file, byte for byte. Other
+//! cases are built here from its fictional values and sealed the way
+//! riskrt seals them. Nothing here checks riskrt's arithmetic: the desk
+//! shows what riskrt recorded and computes none of it.
+
+use fd_ledger::{
+    Environment, ExposureState, Freshness, GrossState, LedgerFrame, LedgerSource, Origin,
+    SnapshotDir, SourceState, MARKER_FILE,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const EXPOSURE: &str = "riskrt/crypto-exposure.json";
+const BALANCES: &str = "pauli/coinbase-accounts.json";
+const SCHEMA: &str = "riskrt.desk-exposure.v1";
+/// The oldest evidence under the fixture summary.
+const EVIDENCE_MS: u64 = 1_798_300_800_000;
+const LIMIT: Duration = Duration::from_secs(120);
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/snapshot-observation")
+}
+
+fn fixture_text(relative: &str) -> String {
+    fs::read_to_string(fixture().join(relative)).unwrap()
+}
+
+fn body() -> Value {
+    serde_json::from_str::<Value>(&fixture_text(EXPOSURE)).unwrap()["body"].clone()
+}
+
+fn live_body() -> Value {
+    let mut body = body();
+    body["environment"] = json!("live");
+    body
+}
+
+/// The seal riskrt and pauli share: SHA-256 of the body as compact JSON
+/// with sorted keys.
+fn seal(schema: &str, body: &Value) -> String {
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(body).unwrap()));
+    let document = json!({"schema": schema, "body_sha256": digest, "body": body});
+    serde_json::to_string_pretty(&document).unwrap()
+}
+
+/// A fresh snapshot directory holding the given files.
+fn snapshot(name: &str, marker: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(MARKER_FILE),
+        format!("ferrumdesk-snapshot-v1 {marker}\n"),
+    )
+    .unwrap();
+    for (relative, text) in files {
+        let path = dir.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+fn at(seconds_after_evidence: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(EVIDENCE_MS) + Duration::from_secs(seconds_after_evidence)
+}
+
+fn read(root: &Path, environment: Environment) -> LedgerFrame {
+    SnapshotDir::new(root, environment).read(at(10))
+}
+
+/// Read a live snapshot holding only this exposure body.
+fn read_live(name: &str, body: &Value) -> LedgerFrame {
+    let text = seal(SCHEMA, body);
+    read(
+        &snapshot(name, "live", &[(EXPOSURE, text.as_str())]),
+        Environment::Live,
+    )
+}
+
+fn unreadable(name: &str, edit: impl FnOnce(&mut Value)) -> String {
+    let mut body = live_body();
+    edit(&mut body);
+    let frame = read_live(name, &body);
+    assert!(frame.exposure.is_empty(), "{name} shows a number");
+    assert!(frame.exposure_gross.is_empty(), "{name} shows a total");
+    match &frame.sources[0].state {
+        SourceState::Unreadable(reason) => reason.clone(),
+        other => panic!("{name}: expected an unreadable source, got {other:?}"),
+    }
+}
+
+#[test]
+fn riskrt_fixture_is_shown_as_fictional_paper_exposure() {
+    let frame = read(&fixture(), Environment::Paper);
+
+    assert!(frame.problems.is_empty(), "{:?}", frame.problems);
+    assert_eq!(frame.loaded_sources(), 3);
+    assert_eq!(frame.loaded_ledger_sources(), 1);
+    let index = frame
+        .sources
+        .iter()
+        .position(|source| source.path.ends_with(EXPOSURE))
+        .expect("an exposure source");
+    let source = &frame.sources[index];
+    assert_eq!(source.state, SourceState::Loaded);
+    assert_eq!(source.origin, Origin::RiskrtExposureFixture);
+    assert!(source.origin.label().contains("fictional"));
+    assert!(!source.origin.is_ledger());
+    assert_eq!(
+        source.scope.as_ref().unwrap().to_string(),
+        "coinbase-spot / diagnostic exposure / policy v1 sha256:89e57a9432ef"
+    );
+    assert_eq!(
+        source.detail.as_deref(),
+        Some("3 covered products: 3 measured, 0 unknown. Gross measured. 0 wallets outside")
+    );
+
+    let products: Vec<&str> = frame
+        .exposure
+        .iter()
+        .map(|row| {
+            assert_eq!(row.source, index);
+            row.product.as_str()
+        })
+        .collect();
+    assert_eq!(products, ["BTC-USD", "ETH-USD", "SOL-USD"]);
+
+    let btc = &frame.exposure[0];
+    let measure = btc.measure().unwrap();
+    assert_eq!(btc.limit.to_string(), "2000.00");
+    assert_eq!(measure.quantity.to_string(), "0.015");
+    assert_eq!(measure.mark.to_string(), "100000.01");
+    assert_eq!(measure.value.to_string(), "1500.01");
+    assert_eq!(measure.utilization_bps, 7_501);
+    assert_eq!(measure.headroom.to_string(), "499.99");
+    assert_eq!(measure.concentration_bps, Some(5_556));
+    assert!(!measure.breached);
+
+    let eth = frame.exposure[1].measure().unwrap();
+    assert_eq!(eth.value.to_string(), "1200.01");
+    assert_eq!(eth.excess.to_string(), "200.01");
+    assert_eq!(eth.utilization_bps, 12_001);
+    assert!(eth.breached);
+
+    // An empty wallet is a measured zero, which is not the same as unknown.
+    let sol = frame.exposure[2].measure().unwrap();
+    assert_eq!(sol.quantity.to_string(), "0");
+    assert_eq!(sol.value.to_string(), "0.00");
+
+    assert_eq!(frame.exposure_gross.len(), 1);
+    let gross = &frame.exposure_gross[0];
+    assert_eq!(gross.limit.to_string(), "5000.00");
+    match &gross.state {
+        GrossState::Measured {
+            value,
+            utilization_bps,
+            breached,
+            ..
+        } => {
+            assert_eq!(value.to_string(), "2700.02");
+            assert_eq!(*utilization_bps, 5_401);
+            assert!(!breached);
+        }
+        other => panic!("expected a measured gross, got {other:?}"),
+    }
+    assert!(frame.exposure_outside.is_empty());
+
+    // The summary adds no balance, position, hold, order or mark.
+    assert_eq!(frame.balances.len(), 1);
+    assert_eq!(frame.positions.len(), 2);
+    assert_eq!(frame.marks.len(), 3);
+    assert!(frame.holds.is_empty());
+    assert!(frame.orders.is_empty());
+}
+
+#[test]
+fn exposure_ages_from_the_oldest_evidence_under_it() {
+    let frame = read(&fixture(), Environment::Paper);
+    let btc = &frame.exposure[0];
+
+    assert_eq!(btc.age(at(10)), Some(Duration::from_secs(10)));
+    assert_eq!(btc.freshness(at(10), LIMIT), Freshness::Fresh);
+    assert_eq!(btc.freshness(at(121), LIMIT), Freshness::Stale);
+    assert_eq!(frame.exposure_gross[0].as_of, Some(at(0)));
+
+    // The source is as old as its evidence, however lately riskrt assessed it.
+    let source = frame
+        .sources
+        .iter()
+        .find(|source| source.path.ends_with(EXPOSURE))
+        .unwrap();
+    assert_eq!(source.modified, Some(at(0)));
+    assert_eq!(source.journal_clock, Some(1_798_300_801_150));
+}
+
+#[test]
+fn live_exposure_is_shown_live_and_never_mixed_with_paper() {
+    let frame = read_live("exposure-live", &live_body());
+    assert!(frame.problems.is_empty(), "{:?}", frame.problems);
+    assert_eq!(frame.sources[0].state, SourceState::Loaded);
+    assert_eq!(frame.sources[0].origin, Origin::RiskrtExposure);
+    assert_eq!(frame.exposure.len(), 3);
+    assert_eq!(frame.loaded_ledger_sources(), 0);
+
+    let fictional = fixture_text(EXPOSURE);
+    let dir = snapshot(
+        "exposure-fixture-in-live",
+        "live",
+        &[(EXPOSURE, fictional.as_str())],
+    );
+    let frame = read(&dir, Environment::Live);
+    assert_eq!(
+        frame.sources[0].state,
+        SourceState::Refused(
+            "exposure is a fictional fixture, the desk is showing live".to_owned()
+        )
+    );
+    assert!(frame.exposure.is_empty());
+    assert!(frame.exposure_gross.is_empty());
+
+    let live = seal(SCHEMA, &live_body());
+    let dir = snapshot(
+        "exposure-live-in-paper",
+        "paper",
+        &[(EXPOSURE, live.as_str())],
+    );
+    let frame = read(&dir, Environment::Paper);
+    assert_eq!(
+        frame.sources[0].state,
+        SourceState::Refused("exposure is live, the desk is showing paper".to_owned())
+    );
+    assert!(frame.exposure.is_empty());
+}
+
+#[test]
+fn an_unknown_product_is_shown_as_unknown_with_no_total() {
+    let mut body = live_body();
+    body["assets"][2] = json!({
+        "status": "unknown",
+        "product": "SOL-USD",
+        "limit_usd": "500.00",
+        "reason": "pauli has no SOL-USD price: public book request failed",
+    });
+    body["assets"][0]["concentration_bps"] = Value::Null;
+    body["assets"][1]["concentration_bps"] = Value::Null;
+    body["gross"] = json!({
+        "status": "unknown",
+        "limit_usd": "5000.00",
+        "reason": "1 of 3 covered products could not be measured",
+    });
+    body["outside"] = json!([
+        {"currency": "CLV", "reason": "wallet unreadable"},
+        {"currency": "GRT", "reason": "not modelled by riskrt"},
+    ]);
+
+    let frame = read_live("exposure-unknown", &body);
+    assert_eq!(frame.sources[0].state, SourceState::Loaded);
+    assert_eq!(
+        frame.sources[0].detail.as_deref(),
+        Some("3 covered products: 2 measured, 1 unknown. Gross unknown. 2 wallets outside")
+    );
+
+    let sol = &frame.exposure[2];
+    assert_eq!(sol.limit.to_string(), "500.00");
+    assert_eq!(
+        sol.state,
+        ExposureState::Unknown("pauli has no SOL-USD price: public book request failed".to_owned())
+    );
+    assert_eq!(sol.measure(), None);
+    assert_eq!(sol.freshness(at(10), LIMIT), Freshness::Unknown);
+
+    // The measured lines stay, without a share.
+    let btc = frame.exposure[0].measure().unwrap();
+    assert_eq!(btc.value.to_string(), "1500.01");
+    assert_eq!(btc.concentration_bps, None);
+
+    assert_eq!(
+        frame.exposure_gross[0].state,
+        GrossState::Unknown("1 of 3 covered products could not be measured".to_owned())
+    );
+    let outside: Vec<(&str, &str)> = frame
+        .exposure_outside
+        .iter()
+        .map(|row| (row.currency.as_str(), row.reason.as_str()))
+        .collect();
+    assert_eq!(
+        outside,
+        [
+            ("CLV", "wallet unreadable"),
+            ("GRT", "not modelled by riskrt")
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_claims_more_than_a_summary_is_refused_whole() {
+    for flag in [
+        "complete_and_idle",
+        "accounting_posted",
+        "trading_authorized",
+    ] {
+        assert_eq!(
+            unreadable(&format!("exposure-{flag}"), |body| body[flag] = json!(true)),
+            "exposure claims authority the desk does not accept"
+        );
+    }
+    assert_eq!(
+        unreadable("exposure-mid", |body| body["valuation"] = json!("mid")),
+        "unknown venue, basis, quote currency or valuation"
+    );
+    assert_eq!(
+        unreadable("exposure-basis", |body| body["basis"] = json!("ledger")),
+        "unknown venue, basis, quote currency or valuation"
+    );
+    assert_eq!(
+        unreadable("exposure-units", |body| body["units"]["price_scale"] =
+            json!(4)),
+        "unknown exposure units"
+    );
+    assert_eq!(
+        unreadable("exposure-environment", |body| body["environment"] =
+            json!("paper")),
+        "unknown exposure environment"
+    );
+    assert!(
+        unreadable("exposure-extra", |body| body["assets"][0]["pnl_usd"] =
+            json!("1.00"))
+        .contains("unexpected exposure layout")
+    );
+    assert!(
+        unreadable("exposure-number", |body| body["gross"]["marked_usd"] =
+            json!(2700))
+        .contains("unexpected exposure layout")
+    );
+}
+
+#[test]
+fn inconsistent_lines_show_no_number_at_all() {
+    let line = "inconsistent exposure line";
+    assert_eq!(
+        unreadable("exposure-cents", |body| body["assets"][0]["marked_usd"] =
+            json!("1500.012")),
+        line
+    );
+    assert_eq!(
+        unreadable("exposure-breach", |body| body["assets"][1]["breached"] =
+            json!(false)),
+        line
+    );
+    assert_eq!(
+        unreadable("exposure-crossed", |body| body["assets"][0]["bid"] =
+            json!("100000.02")),
+        line
+    );
+    assert_eq!(
+        unreadable("exposure-available", |body| body["assets"][1]
+            ["available"] =
+            json!("0.31")),
+        line
+    );
+    assert_eq!(
+        unreadable("exposure-clock", |body| body["assets"][0]["as_of_ms"] =
+            json!(EVIDENCE_MS - 1)),
+        line
+    );
+    assert_eq!(
+        unreadable("exposure-product", |body| body["assets"][0]["product"] =
+            json!("BTC-EUR")),
+        line
+    );
+    assert_eq!(
+        unreadable("exposure-twice", |body| {
+            let first = body["assets"][0].clone();
+            body["assets"][1] = first;
+        }),
+        "repeated exposure product"
+    );
+    assert_eq!(
+        unreadable("exposure-gross-limit", |body| body["gross"]["limit_usd"] =
+            json!("0.00")),
+        "inconsistent gross line"
+    );
+
+    // A total beside an unknown product is not something riskrt writes.
+    assert_eq!(
+        unreadable("exposure-total-beside-unknown", |body| {
+            body["assets"][2] = json!({
+                "status": "unknown",
+                "product": "SOL-USD",
+                "limit_usd": "500.00",
+                "reason": "pauli published no SOL-USD mark",
+            });
+        }),
+        "gross line does not match the product lines"
+    );
+
+    // Without a new seal an edit is caught by the checksum.
+    let edited = seal(SCHEMA, &live_body()).replace("1500.01", "15.01");
+    let dir = snapshot("exposure-edited", "live", &[(EXPOSURE, edited.as_str())]);
+    let frame = read(&dir, Environment::Live);
+    match &frame.sources[0].state {
+        SourceState::Unreadable(reason) => assert!(reason.contains("checksum"), "{reason}"),
+        other => panic!("expected an unreadable source, got {other:?}"),
+    }
+    assert!(frame.exposure.is_empty());
+}
+
+#[test]
+fn a_bad_exposure_file_does_not_hide_good_balances() {
+    let mut balances =
+        serde_json::from_str::<Value>(&fixture_text(BALANCES)).unwrap()["body"].clone();
+    balances["environment"] = json!("live");
+    let balances = seal("pauli.desk-observation.v1", &balances);
+    let exposure = seal(SCHEMA, &live_body());
+    let dir = snapshot(
+        "exposure-bad-beside-balances",
+        "live",
+        &[
+            (EXPOSURE, &exposure[..exposure.len() / 2]),
+            (BALANCES, balances.as_str()),
+        ],
+    );
+    let frame = read(&dir, Environment::Live);
+
+    assert_eq!(frame.sources.len(), 2);
+    assert_eq!(frame.loaded_sources(), 1);
+    assert!(frame.exposure.is_empty());
+    assert_eq!(frame.balances.len(), 1);
+    assert_eq!(frame.positions.len(), 2);
+}

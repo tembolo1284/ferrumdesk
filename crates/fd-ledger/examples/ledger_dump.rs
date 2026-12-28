@@ -7,8 +7,8 @@
 //! the output can be shared without showing a balance.
 
 use fd_ledger::{
-    Environment, Freshness, LedgerFrame, LedgerSource, Section, SnapshotDir, SourceState,
-    DEFAULT_MAX_AGE,
+    Environment, ExposureState, Freshness, GrossState, LedgerFrame, LedgerSource, Section,
+    SnapshotDir, SourceState, DEFAULT_MAX_AGE,
 };
 use std::path::Path;
 use std::process::ExitCode;
@@ -129,13 +129,16 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
     if counts_only {
         println!(
             "\nROWS  {} balances, {} positions, {} holds, {} working orders, {} marks, \
-             {} products without a price. Amounts not printed.",
+             {} products without a price, {} exposure lines, {} wallets outside. \
+             Amounts not printed.",
             frame.balances.len(),
             frame.positions.len(),
             frame.holds.len(),
             frame.orders.len(),
             frame.marks.len(),
-            frame.missing_marks.len()
+            frame.missing_marks.len(),
+            frame.exposure.len(),
+            frame.exposure_outside.len()
         );
         return;
     }
@@ -188,6 +191,55 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
         );
     }
     if frame.marks.is_empty() && frame.missing_marks.is_empty() {
+        println!("  not in this snapshot");
+    }
+
+    println!("\nEXPOSURE (measured by riskrt, diagnostic)");
+    for row in &frame.exposure {
+        match &row.state {
+            ExposureState::Measured(measure) => println!(
+                "  #{} {}  {} at {} = {} USD, {} bps of limit {}{}",
+                row.source,
+                row.product,
+                measure.quantity,
+                measure.mark,
+                measure.value,
+                measure.utilization_bps,
+                row.limit,
+                if measure.breached { ", BREACHED" } else { "" }
+            ),
+            ExposureState::Unknown(reason) => println!(
+                "  #{} {}  UNKNOWN: {reason}. Limit {}",
+                row.source, row.product, row.limit
+            ),
+        }
+    }
+    for row in &frame.exposure_gross {
+        match &row.state {
+            GrossState::Measured {
+                value,
+                utilization_bps,
+                breached,
+                ..
+            } => println!(
+                "  #{} gross  {value} USD, {utilization_bps} bps of limit {}{}",
+                row.source,
+                row.limit,
+                if *breached { ", BREACHED" } else { "" }
+            ),
+            GrossState::Unknown(reason) => println!(
+                "  #{} gross  UNKNOWN: {reason}. Limit {}",
+                row.source, row.limit
+            ),
+        }
+    }
+    for row in &frame.exposure_outside {
+        println!(
+            "  #{} outside  {}: {}",
+            row.source, row.currency, row.reason
+        );
+    }
+    if frame.exposure.is_empty() {
         println!("  not in this snapshot");
     }
 

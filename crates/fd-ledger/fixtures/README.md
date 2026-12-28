@@ -27,6 +27,15 @@ desk shows them as paper and refuses them in live mode.
 | `pauli/coinbase-accounts.json` | `desk-observation-v1.json` |
 | `pauli/coinbase-marks.json` | `desk-marks-v1.json` |
 
+One riskrt file, a byte-for-byte copy of riskrt's own fixture at riskrt
+commit `81c3a82`. riskrt's `desk_exposure publish` action wrote it from the
+two pauli files above and fictional limits. Its environment is `fixture`
+too.
+
+| Fixture | Copied from, under `riskrt/integrations/pauli/fixtures/desk/` |
+| --- | --- |
+| `riskrt/crypto-exposure.json` | `desk-exposure-v1.json` |
+
 No live file is kept here. Tests that need one build it at run time from the
 fictional values.
 

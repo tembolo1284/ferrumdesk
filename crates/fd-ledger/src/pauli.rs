@@ -1,7 +1,9 @@
 //! pauli's view-only account observation, schema `pauli.desk-observation.v1`.
 //!
-//! This module also opens every pauli file: it checks the envelope and the
-//! checksum, then hands marks to [`crate::pauli_marks`].
+//! This module also opens every sealed JSON file in a snapshot: it checks
+//! the envelope and the checksum, then hands marks to
+//! [`crate::pauli_marks`] and riskrt's exposure summary to
+//! [`crate::riskrt_exposure`].
 //!
 //! pauli reads the venue with a View-only key and publishes the latest wallet
 //! balances as one JSON file. Every amount shown comes from pauli's decimal
@@ -16,6 +18,7 @@ use crate::model::{
     SourceState,
 };
 use crate::pauli_marks::{self, Marks};
+use crate::riskrt_exposure::{self, Exposure};
 use crate::Amount;
 use serde::Deserialize;
 use serde_json::Value;
@@ -107,6 +110,7 @@ struct Observation {
 enum Artifact {
     Observation(Observation),
     Marks(Marks),
+    Exposure(Exposure),
 }
 
 /// Read one pauli file and add it to the frame. The file is shown
@@ -127,6 +131,9 @@ pub(crate) fn load(path: &Path, frame: &mut LedgerFrame) {
     match read(path).and_then(|bytes| open(&bytes)) {
         Ok(Artifact::Observation(observation)) => apply(observation, source, report, frame),
         Ok(Artifact::Marks(marks)) => pauli_marks::apply(marks, source, report, frame),
+        Ok(Artifact::Exposure(exposure)) => {
+            riskrt_exposure::apply(exposure, source, report, frame);
+        }
         Err(reason) => {
             report.state = SourceState::Unreadable(reason);
             frame.sources.push(report);
@@ -206,7 +213,8 @@ fn open(bytes: &[u8]) -> Result<Artifact, String> {
             shown(&error.to_string(), 120)
         )
     })?;
-    if envelope.schema != SCHEMA && envelope.schema != pauli_marks::SCHEMA {
+    let known = [SCHEMA, pauli_marks::SCHEMA, riskrt_exposure::SCHEMA];
+    if !known.contains(&envelope.schema.as_str()) {
         return Err(format!(
             "unsupported schema {}",
             shown(&envelope.schema, 64)
@@ -217,8 +225,10 @@ fn open(bytes: &[u8]) -> Result<Artifact, String> {
     }
     if envelope.schema == SCHEMA {
         observation(envelope.body).map(Artifact::Observation)
-    } else {
+    } else if envelope.schema == pauli_marks::SCHEMA {
         pauli_marks::parse(envelope.body).map(Artifact::Marks)
+    } else {
+        riskrt_exposure::parse(envelope.body).map(Artifact::Exposure)
     }
 }
 
@@ -226,7 +236,7 @@ fn open(bytes: &[u8]) -> Result<Artifact, String> {
 fn parse(bytes: &[u8]) -> Result<Observation, String> {
     match open(bytes)? {
         Artifact::Observation(observation) => Ok(observation),
-        Artifact::Marks(_) => Err("file holds marks, not balances".to_owned()),
+        Artifact::Marks(_) | Artifact::Exposure(_) => Err("file does not hold balances".to_owned()),
     }
 }
 
@@ -444,14 +454,14 @@ fn quoted(text: &str, out: &mut Vec<u8>) -> Result<(), String> {
     serde_json::to_writer(out, text).map_err(|error| error.to_string())
 }
 
-fn is_hash(text: &str) -> bool {
+pub(crate) fn is_hash(text: &str) -> bool {
     text.len() == 64
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
-fn is_currency(text: &str) -> bool {
+pub(crate) fn is_currency(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 16
         && text

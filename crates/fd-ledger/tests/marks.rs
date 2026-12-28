@@ -88,7 +88,8 @@ fn pauli_fixture_marks_are_shown_as_fictional_paper_prices() {
     let frame = read(&fixture(), Environment::Paper);
 
     assert!(frame.problems.is_empty(), "{:?}", frame.problems);
-    assert_eq!(frame.loaded_sources(), 2);
+    // Balances, marks and riskrt's exposure summary.
+    assert_eq!(frame.loaded_sources(), 3);
     let index = marks_source(&frame);
     let source = &frame.sources[index];
     assert_eq!(source.state, SourceState::Loaded);

@@ -17,13 +17,15 @@ mod model;
 mod pauli;
 mod pauli_marks;
 mod riskrt;
+mod riskrt_exposure;
 mod snapshot;
 mod source;
 
 pub use amount::{Amount, MAX_SCALE};
 pub use model::{
-    Alert, BalanceRow, Environment, FillRow, Freshness, HoldRow, LedgerFrame, MarkRow, MissingMark,
-    OrderRow, Origin, PositionRow, ProductAmount, Scope, Section, SourceReport, SourceState,
+    Alert, BalanceRow, Environment, ExposureMeasure, ExposureRow, ExposureState, FillRow,
+    Freshness, GrossRow, GrossState, HoldRow, LedgerFrame, MarkRow, MissingMark, OrderRow, Origin,
+    OutsideRow, PositionRow, ProductAmount, Scope, Section, SourceReport, SourceState,
 };
 pub use snapshot::{SnapshotDir, MARKER_FILE, MARKER_PREFIX};
 pub use source::LedgerSource;

@@ -60,6 +60,12 @@ the venue's book time and pauli's request. A product pauli could not price
 is listed with the reason. Marks are reference prices: the desk computes no
 mid, spread or value from them.
 
+riskrt can add an exposure summary to the same directory, as
+`riskrt/crypto-exposure.json`: the value of BTC, ETH and SOL against your
+limits, computed by riskrt. See `docs/desk-exposure.md` in the riskrt repo.
+The desk reads and checks that file and lists it under Sources. It has no
+view for it yet, so the numbers are not shown in the window.
+
 ### Paper journals from riskrt
 
 Copy riskrt paper journals into a snapshot with:
@@ -79,8 +85,9 @@ To see the window without any run of your own:
     cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-paper --env paper
     cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-observation --env paper
 
-The second holds pauli's fictional observation and fictional marks. Both are
-labelled fictional and are refused in live mode.
+The second holds pauli's fictional observation and marks and riskrt's
+fictional exposure summary. All three are labelled fictional and are refused
+in live mode.
 
 ### Views and limits
 
