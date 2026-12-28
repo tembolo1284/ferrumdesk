@@ -11,7 +11,10 @@ use crate::theme::{DOWN, MUTED};
 use crate::widgets::num_cell;
 use egui::{Color32, RichText};
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
-use fd_ledger::{Amount, Freshness, LedgerFrame, MarkRow, Section, SourceReport, SourceState};
+use fd_ledger::{
+    Amount, ExposureState, Freshness, GrossState, LedgerFrame, MarkRow, Section, SourceReport,
+    SourceState,
+};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -29,6 +32,7 @@ pub enum LedgerTab {
     Balances,
     Positions,
     Marks,
+    Risk,
     Holds,
     Orders,
     Fills,
@@ -36,10 +40,11 @@ pub enum LedgerTab {
 }
 
 impl LedgerTab {
-    pub const ALL: [LedgerTab; 7] = [
+    pub const ALL: [LedgerTab; 8] = [
         LedgerTab::Balances,
         LedgerTab::Positions,
         LedgerTab::Marks,
+        LedgerTab::Risk,
         LedgerTab::Holds,
         LedgerTab::Orders,
         LedgerTab::Fills,
@@ -51,6 +56,7 @@ impl LedgerTab {
             LedgerTab::Balances => "Balances",
             LedgerTab::Positions => "Positions",
             LedgerTab::Marks => "Marks",
+            LedgerTab::Risk => "Risk",
             LedgerTab::Holds => "Holds",
             LedgerTab::Orders => "Working orders",
             LedgerTab::Fills => "Fills",
@@ -153,9 +159,9 @@ fn cash(amount: Amount) -> Shown {
     shown(amount, CASH_PLACES)
 }
 
-/// Inventory: every recorded decimal place, up to eight.
+/// Inventory: eight decimals, so quantities line up down a column.
 fn quantity(amount: Amount) -> Shown {
-    shown(amount, amount.scale().min(QUANTITY_PLACES))
+    shown(amount, QUANTITY_PLACES)
 }
 
 /// A price: at least two decimals and at most eight.
@@ -189,6 +195,25 @@ fn amount_cell(
             if amount.cut {
                 response.on_hover_text(format!("{before}{}{after}", amount.exact));
             }
+        });
+    });
+}
+
+/// Basis points as a percentage with two decimals. The digits riskrt
+/// recorded are only regrouped: 7501 is 75.01%.
+fn percent(bps: u64) -> String {
+    format!("{}.{:02}%", grouped(&(bps / 100).to_string()), bps % 100)
+}
+
+/// Right-aligned text in a numeric column.
+fn text_right(row: &mut TableRow, text: impl Into<String>, color: Option<Color32>) {
+    row.col(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut rich = RichText::new(format!("{} ", text.into())).monospace();
+            if let Some(color) = color {
+                rich = rich.color(color);
+            }
+            ui.label(rich);
         });
     });
 }
@@ -251,6 +276,16 @@ impl LedgerView<'_> {
             (Some(age), Freshness::Fresh) => (age_text(age), MUTED),
             (Some(age), _) => (format!("{} STALE", age_text(age)), DOWN),
             (None, _) => ("unknown".to_owned(), DOWN),
+        }
+    }
+
+    /// The age of the oldest evidence under an exposure line, and whether
+    /// it is stale.
+    fn evidence_age(&self, as_of: Option<SystemTime>) -> (String, Color32) {
+        match as_of.and_then(|as_of| self.now.duration_since(as_of).ok()) {
+            Some(age) if age <= self.max_age => (age_text(age), MUTED),
+            Some(age) => (format!("{} STALE", age_text(age)), DOWN),
+            None => ("unknown".to_owned(), DOWN),
         }
     }
 
@@ -368,12 +403,12 @@ pub fn positions(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         }),
     );
     let columns = [
-        ("Account", 300.0),
-        ("Product", 75.0),
+        ("Account", 290.0),
+        ("Product", 90.0),
         ("Total", 150.0),
         ("Held", 150.0),
         ("Available", 150.0),
-        ("Source", 390.0),
+        ("Source", 385.0),
         ("Age", 150.0),
     ];
     table(ui, &columns, |mut body| {
@@ -441,6 +476,162 @@ pub fn marks(ui: &mut egui::Ui, view: &LedgerView<'_>) {
                 amount_cell(&mut row, "", &price(line.ask), "", None);
                 cell_colored(&mut row, view.source_label(line.source), Some(MUTED));
                 let (text, color) = view.mark_age(line);
+                cell_colored(&mut row, text, Some(color));
+            });
+        }
+    });
+}
+
+/// riskrt's exposure summary. Every number is riskrt's own. The desk only
+/// lays it out, and says in words what a line means.
+pub fn risk(ui: &mut egui::Ui, view: &LedgerView<'_>) {
+    let frame = view.frame;
+    if frame.exposure.is_empty() && frame.exposure_gross.is_empty() {
+        ui.colored_label(
+            DOWN,
+            "No exposure summary in this snapshot. riskrt publishes it with its \
+             desk_exposure tool.",
+        );
+        return;
+    }
+    ui.colored_label(
+        MUTED,
+        "Measured by riskrt from pauli's balances and marks, valued at the ask. \
+         Diagnostic: not a complete or reconciled portfolio. The desk computes none of it.",
+    );
+    for line in &frame.exposure {
+        match &line.state {
+            ExposureState::Unknown(reason) => {
+                ui.colored_label(
+                    DOWN,
+                    format!("{} is UNKNOWN, not zero: {reason}.", line.product),
+                );
+            }
+            ExposureState::Measured(measure) if measure.breached => {
+                ui.colored_label(
+                    DOWN,
+                    format!(
+                        "LIMIT BREACHED: {} is {} USD over its limit of {} USD.",
+                        line.product,
+                        cash(measure.excess).text,
+                        cash(line.limit).text
+                    ),
+                );
+            }
+            ExposureState::Measured(_) => {}
+        }
+    }
+    for line in &frame.exposure_gross {
+        match &line.state {
+            GrossState::Unknown(reason) => {
+                ui.colored_label(DOWN, format!("No total is stated: {reason}."));
+            }
+            GrossState::Measured {
+                excess,
+                breached: true,
+                ..
+            } => {
+                ui.colored_label(
+                    DOWN,
+                    format!(
+                        "LIMIT BREACHED: the gross is {} USD over its limit of {} USD.",
+                        cash(*excess).text,
+                        cash(line.limit).text
+                    ),
+                );
+            }
+            GrossState::Measured { .. } => {}
+        }
+    }
+    if !frame.exposure_outside.is_empty() {
+        let named: Vec<String> = frame
+            .exposure_outside
+            .iter()
+            .map(|row| format!("{} ({})", row.currency, row.reason))
+            .collect();
+        ui.colored_label(
+            MUTED,
+            format!("Not part of any number below: {}.", named.join(", ")),
+        );
+    }
+    cut_note(
+        ui,
+        frame
+            .exposure
+            .iter()
+            .filter_map(|line| line.measure())
+            .any(|measure| quantity(measure.quantity).cut || price(measure.mark).cut),
+    );
+    let columns = [
+        ("Product", 90.0),
+        ("Quantity", 150.0),
+        ("Mark", 125.0),
+        ("Value USD", 125.0),
+        ("Limit USD", 125.0),
+        ("Used", 90.0),
+        ("Share", 90.0),
+        ("Source", 370.0),
+        ("Age", 150.0),
+    ];
+    table(ui, &columns, |mut body| {
+        for line in &frame.exposure {
+            body.row(ROW, |mut row| {
+                cell(&mut row, line.product.as_str());
+                match line.measure() {
+                    Some(measure) => {
+                        let alarm = measure.breached.then_some(DOWN);
+                        amount_cell(&mut row, "", &quantity(measure.quantity), "", None);
+                        amount_cell(&mut row, "", &price(measure.mark), "", Some(MUTED));
+                        amount_cell(&mut row, "", &cash(measure.value), "", alarm);
+                        amount_cell(&mut row, "", &cash(line.limit), "", Some(MUTED));
+                        text_right(&mut row, percent(measure.utilization_bps), alarm);
+                        let share = measure
+                            .concentration_bps
+                            .map_or_else(|| "-".to_owned(), percent);
+                        text_right(&mut row, share, None);
+                        cell_colored(&mut row, view.source_label(line.source), Some(MUTED));
+                        let (text, color) = view.evidence_age(measure.as_of);
+                        cell_colored(&mut row, text, Some(color));
+                    }
+                    None => {
+                        text_right(&mut row, "unknown", Some(DOWN));
+                        text_right(&mut row, "unknown", Some(DOWN));
+                        text_right(&mut row, "unknown", Some(DOWN));
+                        amount_cell(&mut row, "", &cash(line.limit), "", Some(MUTED));
+                        text_right(&mut row, "-", None);
+                        text_right(&mut row, "-", None);
+                        cell_colored(&mut row, view.source_label(line.source), Some(MUTED));
+                        cell_colored(&mut row, "-", Some(MUTED));
+                    }
+                }
+            });
+        }
+        for line in &frame.exposure_gross {
+            body.row(ROW, |mut row| {
+                cell(&mut row, "Gross");
+                text_right(&mut row, "", None);
+                text_right(&mut row, "", None);
+                match &line.state {
+                    GrossState::Measured {
+                        value,
+                        utilization_bps,
+                        breached,
+                        ..
+                    } => {
+                        let alarm = breached.then_some(DOWN);
+                        amount_cell(&mut row, "", &cash(*value), "", alarm);
+                        amount_cell(&mut row, "", &cash(line.limit), "", Some(MUTED));
+                        text_right(&mut row, percent(*utilization_bps), alarm);
+                    }
+                    GrossState::Unknown(_) => {
+                        text_right(&mut row, "unknown", Some(DOWN));
+                        amount_cell(&mut row, "", &cash(line.limit), "", Some(MUTED));
+                        text_right(&mut row, "-", None);
+                    }
+                }
+                text_right(&mut row, "", None);
+                cell_colored(&mut row, view.source_label(line.source), Some(MUTED));
+                let (text, color) = view.evidence_age(line.as_of);
                 cell_colored(&mut row, text, Some(color));
             });
         }
@@ -693,15 +884,16 @@ mod tests {
     }
 
     #[test]
-    fn quantities_show_their_recorded_places_up_to_eight() {
+    fn quantities_show_eight_decimals() {
         let riskrt = quantity(amount(4_000, 8));
         assert_eq!((riskrt.text.as_str(), riskrt.cut), ("0.00004000", false));
 
+        // Fewer recorded places are filled with zeros, so a column lines up.
         let short = quantity(amount(15, 3));
-        assert_eq!((short.text.as_str(), short.cut), ("0.015", false));
+        assert_eq!((short.text.as_str(), short.cut), ("0.01500000", false));
 
         let units = quantity(amount(3_000, 0));
-        assert_eq!((units.text.as_str(), units.cut), ("3,000", false));
+        assert_eq!((units.text.as_str(), units.cut), ("3,000.00000000", false));
 
         // Zeros past the eighth place are not a cut.
         let padded = quantity(amount(250_000_000_000_000_000, 18));
@@ -711,6 +903,15 @@ mod tests {
         assert_eq!(fine.text, "0.12345678\u{2026}");
         assert!(fine.cut);
         assert_eq!(fine.exact, "0.123456789012345678");
+    }
+
+    #[test]
+    fn basis_points_are_shown_as_a_percentage() {
+        assert_eq!(percent(0), "0.00%");
+        assert_eq!(percent(6), "0.06%");
+        assert_eq!(percent(7_501), "75.01%");
+        assert_eq!(percent(12_001), "120.01%");
+        assert_eq!(percent(10_000_000), "100,000.00%");
     }
 
     #[test]

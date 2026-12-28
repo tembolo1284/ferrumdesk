@@ -63,8 +63,11 @@ mid, spread or value from them.
 riskrt can add an exposure summary to the same directory, as
 `riskrt/crypto-exposure.json`: the value of BTC, ETH and SOL against your
 limits, computed by riskrt. See `docs/desk-exposure.md` in the riskrt repo.
-The desk reads and checks that file and lists it under Sources. It has no
-view for it yet, so the numbers are not shown in the window.
+The desk reads and checks that file and shows it on the Risk tab: quantity,
+mark, value, limit, share of the limit used and share of the gross for each
+product, then the gross line. A breached limit and a product riskrt could
+not measure are stated in red. Wallets outside the summary are named. The
+desk computes none of these numbers.
 
 ### Paper journals from riskrt
 
@@ -91,12 +94,12 @@ in live mode.
 
 ### Views and limits
 
-Views: balances, positions, marks, holds, working orders, fills and sources.
-Every row names its source and its age. Missing, refused and unreadable sources
+Views: balances, positions, marks, risk, holds, working orders, fills and
+sources. Every row names its source and its age. Missing, refused and unreadable sources
 are listed with the reason.
 
-A cell shows cash to two decimals, and a quantity or a price to at most
-eight. Digits past that are cut, never rounded. The cut is marked with an ellipsis and
+A cell shows cash to two decimals, a quantity to eight and a price to at
+most eight. Digits past that are cut, never rounded. The cut is marked with an ellipsis and
 hovering the amount shows every digit.
 
 What it does not show yet:
@@ -105,8 +108,8 @@ What it does not show yet:
   carries wallet totals only, and the Holds and Working orders views say so
   instead of reporting that there are none.
 - Paper fills. riskrt does not expose them to read-only inspection.
-- Values, P&L or risk numbers. Marks are shown, but nothing is computed
-  from them.
+- P&L. Values and limit use are shown only as riskrt measured them, and
+  only for BTC, ETH and SOL. The desk computes nothing from marks.
 - Venues other than Coinbase spot.
 
 `cargo run -p fd-ledger --example ledger_dump -- <dir> --env paper|live`

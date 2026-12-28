@@ -202,6 +202,7 @@ impl LedgerApp {
             LedgerTab::Balances => ledger::balances(ui, &view),
             LedgerTab::Positions => ledger::positions(ui, &view),
             LedgerTab::Marks => ledger::marks(ui, &view),
+            LedgerTab::Risk => ledger::risk(ui, &view),
             LedgerTab::Holds => ledger::holds(ui, &view),
             LedgerTab::Orders => ledger::orders(ui, &view),
             LedgerTab::Fills => ledger::fills(ui, &view),
@@ -717,5 +718,163 @@ mod tests {
         }
 
         app.shutdown();
+    }
+
+    /// Add a live exposure summary, assessed `age` ago, to a live snapshot.
+    /// It holds riskrt's fictional fixture numbers unless `edit` changes
+    /// them.
+    fn add_live_exposure(root: &Path, age: Duration, edit: impl FnOnce(&mut serde_json::Value)) {
+        use sha2::{Digest, Sha256};
+
+        let text =
+            std::fs::read_to_string(observation_fixture().join("riskrt/crypto-exposure.json"))
+                .unwrap();
+        let mut body = serde_json::from_str::<serde_json::Value>(&text).unwrap()["body"].clone();
+        let end = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .saturating_sub(age)
+            .as_millis() as u64;
+        let evidence = end - 1_150;
+        body["environment"] = "live".into();
+        body["assessed_at_ms"] = end.into();
+        body["evidence_as_of_ms"] = evidence.into();
+        body["inputs"]["balances"]["observed_start_ms"] = evidence.into();
+        body["inputs"]["balances"]["observed_end_ms"] = (evidence + 750).into();
+        body["inputs"]["marks"]["observed_start_ms"] = (evidence + 850).into();
+        body["inputs"]["marks"]["observed_end_ms"] = end.into();
+        for asset in body["assets"].as_array_mut().unwrap() {
+            asset["as_of_ms"] = evidence.into();
+        }
+        edit(&mut body);
+        let document = serde_json::json!({
+            "schema": "riskrt.desk-exposure.v1",
+            "body_sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
+            "body": body,
+        });
+        std::fs::create_dir_all(root.join("riskrt")).unwrap();
+        std::fs::write(
+            root.join("riskrt/crypto-exposure.json"),
+            serde_json::to_vec_pretty(&document).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_risk_tab_draws_riskrts_numbers_with_source_and_age() {
+        let (ctx, mut paper) = app(observation_fixture(), Environment::Paper);
+        let risk = painted(&ctx, &mut paper, LedgerTab::Risk);
+        for expected in [
+            "PAPER",
+            "The desk computes none of it",
+            "BTC-USD",
+            "0.01500000",
+            "100,000.01",
+            "1,500.01",
+            "2,000.00",
+            "75.01%",
+            "55.56%",
+            "ETH-USD",
+            "120.01%",
+            "LIMIT BREACHED: ETH-USD is 200.01 USD over its limit of 1,000.00 USD.",
+            "SOL-USD",
+            "Gross",
+            "2,700.02",
+            "5,000.00",
+            "54.01%",
+            "riskrt fixture exposure (fictional)",
+            "Age",
+        ] {
+            assert!(shows(&risk, expected), "risk misses {expected}: {risk:?}");
+        }
+        assert!(!shows(&risk, "UNKNOWN"));
+        assert!(!shows(&risk, "Not part of any number"));
+
+        // riskrt's numbers appear on the Risk tab only.
+        let positions = painted(&ctx, &mut paper, LedgerTab::Positions);
+        assert!(!shows(&positions, "1,500.01"));
+        paper.shutdown();
+
+        // Fictional exposure is never drawn in a live window.
+        let (ctx, mut live) = app(observation_fixture(), Environment::Live);
+        let risk = painted(&ctx, &mut live, LedgerTab::Risk);
+        assert!(shows(&risk, "PROBLEM"));
+        assert!(shows(&risk, "No exposure summary in this snapshot"));
+        assert!(!shows(&risk, "1,500.01"));
+        assert!(!shows(&risk, "2,700.02"));
+        live.shutdown();
+    }
+
+    #[test]
+    fn unknown_products_and_wallets_outside_are_stated_on_the_risk_tab() {
+        let root = live_snapshot("risk-unknown", Duration::from_secs(5));
+        add_live_exposure(&root, Duration::from_secs(5), |body| {
+            body["assets"][2] = serde_json::json!({
+                "status": "unknown",
+                "product": "SOL-USD",
+                "limit_usd": "500.00",
+                "reason": "pauli has no SOL-USD price: public book request failed",
+            });
+            body["assets"][0]["concentration_bps"] = serde_json::Value::Null;
+            body["assets"][1]["concentration_bps"] = serde_json::Value::Null;
+            body["gross"] = serde_json::json!({
+                "status": "unknown",
+                "limit_usd": "5000.00",
+                "reason": "1 of 3 covered products could not be measured",
+            });
+            body["outside"] = serde_json::json!([
+                {"currency": "CLV", "reason": "wallet unreadable"},
+                {"currency": "GRT", "reason": "not modelled by riskrt"},
+            ]);
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let risk = painted(&ctx, &mut app, LedgerTab::Risk);
+        for expected in [
+            "LIVE",
+            "SOL-USD is UNKNOWN, not zero: pauli has no SOL-USD price: public book request failed.",
+            "No total is stated: 1 of 3 covered products could not be measured.",
+            "Not part of any number below: CLV (wallet unreadable), GRT (not modelled by riskrt).",
+            "unknown",
+            "1,500.01",
+            "500.00",
+            "riskrt exposure summary",
+        ] {
+            assert!(shows(&risk, expected), "risk misses {expected}: {risk:?}");
+        }
+        // No share and no total beside an unknown product.
+        assert!(!shows(&risk, "55.56%"));
+        assert!(!shows(&risk, "2,700.02"));
+        assert!(!shows(&risk, "STALE"), "{risk:?}");
+        assert!(!shows(&risk, "fictional"));
+        assert!(!shows(&risk, "PROBLEM"), "{risk:?}");
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_exposure_is_marked_stale_and_a_snapshot_without_one_says_so() {
+        let root = live_snapshot("risk-stale", Duration::from_secs(5));
+        add_live_exposure(&root, Duration::from_secs(600), |_| {});
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let risk = painted(&ctx, &mut app, LedgerTab::Risk);
+        assert!(shows(&risk, "STALE"), "{risk:?}");
+        assert!(shows(&risk, "1,500.01"));
+
+        // Fresh balances are not called stale because the exposure is.
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        assert!(!shows(&balances, "STALE"), "{balances:?}");
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+
+        let root = live_snapshot("risk-none", Duration::from_secs(5));
+        let (ctx, mut bare) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+        let risk = painted(&ctx, &mut bare, LedgerTab::Risk);
+        assert!(shows(&risk, "No exposure summary in this snapshot"));
+        assert!(shows(&risk, "desk_exposure"));
+        bare.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
