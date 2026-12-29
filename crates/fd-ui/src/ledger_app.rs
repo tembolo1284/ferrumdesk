@@ -507,6 +507,7 @@ mod tests {
         }
         let fills = painted(&ctx, &mut app, LedgerTab::Fills);
         assert!(shows(&fills, "Fills are not available"));
+        assert!(shows(&fills, "started with --history"), "{fills:?}");
 
         let sources = painted(&ctx, &mut app, LedgerTab::Sources);
         assert!(shows(&sources, "5 wallets observed"));
@@ -953,6 +954,238 @@ mod tests {
 
         app.shutdown();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Add pauli's order and fill history, read `age` ago, to a live
+    /// snapshot. The rows are the fixture's fictional ones, moved so they
+    /// are as old at that read as they are in the fixture. The trade time
+    /// text is left as written.
+    fn add_live_history(root: &Path, age: Duration, edit: impl FnOnce(&mut serde_json::Value)) {
+        use sha2::{Digest, Sha256};
+
+        let text =
+            std::fs::read_to_string(observation_fixture().join("pauli/coinbase-history.json"))
+                .unwrap();
+        let mut body = serde_json::from_str::<serde_json::Value>(&text).unwrap()["body"].clone();
+        let end = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .saturating_sub(age)
+            .as_millis() as u64;
+        let was_end = body["observed_end_ms"].as_u64().unwrap();
+        let moved = |value: &serde_json::Value| end - (was_end - value.as_u64().unwrap());
+        body["environment"] = "live".into();
+        for field in ["observed_start_ms", "observed_end_ms", "fills_from_ms"] {
+            body[field] = moved(&body[field]).into();
+        }
+        for fill in body["fills"].as_array_mut().unwrap() {
+            fill["trade_time_ms"] = moved(&fill["trade_time_ms"]).into();
+        }
+        edit(&mut body);
+        let document = serde_json::json!({
+            "schema": "pauli.desk-history.v1",
+            "body_sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&body).unwrap())),
+            "body": body,
+        });
+        std::fs::write(
+            root.join("pauli/coinbase-history.json"),
+            serde_json::to_vec_pretty(&document).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// Where a piece of text first appears among everything painted.
+    fn first(texts: &[String], needle: &str) -> usize {
+        texts
+            .iter()
+            .position(|text| text.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} is not shown: {texts:?}"))
+    }
+
+    #[test]
+    fn live_venue_orders_and_fills_draw_on_their_tabs_with_source_and_age() {
+        let root = live_snapshot("history", Duration::from_secs(5));
+        add_live_history(&root, Duration::from_secs(5), |_| {});
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        for tab in LedgerTab::ALL {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(shows(&texts, "LIVE"), "{tab:?} lost the banner");
+            assert!(!shows(&texts, "PAPER"), "{tab:?} shows a paper label");
+            assert!(shows(&texts, "2 of 2 sources loaded"), "{tab:?}");
+            for unwanted in ["PROBLEM", "ALERT", "STALE", "fictional"] {
+                assert!(!shows(&texts, unwanted), "{tab:?}: {texts:?}");
+            }
+        }
+
+        let orders = painted(&ctx, &mut app, LedgerTab::Orders);
+        for expected in [
+            "Open orders at the venue",
+            "no price, size or time",
+            "BTC-USD (1 open of 3 orders)",
+            "SOL-USD (0 open of 0 orders)",
+            "Orders in other products are not covered",
+            "OPEN",
+            "BUY",
+            "0.00100000",
+            "1335545dd08e",
+            "1cdb76ed382d",
+            "pauli venue history",
+            "Age",
+        ] {
+            assert!(
+                shows(&orders, expected),
+                "orders miss {expected}: {orders:?}"
+            );
+        }
+        // The venue's own list answers for working orders, so the tab no
+        // longer says the balances carry none. Only the short hash shows.
+        assert!(!shows(&orders, "are not available from"), "{orders:?}");
+        assert!(!shows(&orders, "1335545dd08e7"), "{orders:?}");
+
+        let fills = painted(&ctx, &mut app, LedgerTab::Fills);
+        for expected in [
+            "Fills the venue reported",
+            "No value, position or P&L",
+            "BTC-USD (2 of 3 fills listed)",
+            "ETH-USD (1 of 1 fills listed)",
+            "the fills of the 7d 0h before its read",
+            "2026-12-26T15:58:00.125Z",
+            "2026-12-25T12:00:00.123456Z",
+            "BTC 0.00100000",
+            "BTC 0.00050000",
+            "USD 25.00",
+            "99,950.00",
+            "99,000.00",
+            "4,000.00",
+            "0.5997",
+            "0.1500",
+            "1d 4h",
+            "2d 6h",
+            "pauli venue history",
+            "Ago is the time since the trade",
+        ] {
+            assert!(shows(&fills, expected), "fills miss {expected}: {fills:?}");
+        }
+        assert!(!shows(&fills, "Fills are not available"), "{fills:?}");
+        // Newest first.
+        assert!(first(&fills, "99,950.00") < first(&fills, "4,000.00"));
+        assert!(first(&fills, "4,000.00") < first(&fills, "99,000.00"));
+
+        // No source publishes per-order holds, and Holds still says so
+        // about the balances, never about the history.
+        let holds = painted(&ctx, &mut app, LedgerTab::Holds);
+        assert!(shows(&holds, "are not available from #0"), "{holds:?}");
+        assert!(!shows(&holds, "are not available from #1"), "{holds:?}");
+        // A fill adds no balance, position or risk row.
+        for tab in [LedgerTab::Balances, LedgerTab::Positions, LedgerTab::Risk] {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(!shows(&texts, "99,950"), "{tab:?}: {texts:?}");
+        }
+        let sources = painted(&ctx, &mut app, LedgerTab::Sources);
+        assert!(shows(&sources, "Open orders: 1. Fills listed: 3 of 4 seen"));
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_history_and_products_pauli_could_not_read_are_stated_on_both_tabs() {
+        let root = live_snapshot("history-stale", Duration::from_secs(5));
+        add_live_history(&root, Duration::from_secs(600), |body| {
+            body["products"].as_array_mut().unwrap().pop();
+            body["unavailable"] = serde_json::json!([
+                {"product": "SOL-USD", "reason": "history returned HTTP 503"},
+            ]);
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        for tab in [LedgerTab::Orders, LedgerTab::Fills] {
+            let texts = painted(&ctx, &mut app, tab);
+            assert!(!shows(&texts, "PROBLEM"), "{tab:?}: {texts:?}");
+            assert!(shows(&texts, "STALE"), "{tab:?} hides stale history");
+            assert!(shows(&texts, "10m"), "{tab:?}: {texts:?}");
+            assert!(
+                shows(&texts, "No history for SOL-USD: history returned HTTP 503"),
+                "{tab:?}: {texts:?}"
+            );
+            assert!(!shows(&texts, "SOL-USD ("), "{tab:?} calls SOL covered");
+        }
+        // Fresh balances are not called stale because the history is.
+        let balances = painted(&ctx, &mut app, LedgerTab::Balances);
+        assert!(!shows(&balances, "STALE"), "{balances:?}");
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn history_without_rows_says_none_for_the_products_covered() {
+        let root = live_snapshot("history-empty", Duration::from_secs(5));
+        add_live_history(&root, Duration::from_secs(5), |body| {
+            body["open_orders"] = serde_json::json!([]);
+            body["fills"] = serde_json::json!([]);
+            for product in body["products"].as_array_mut().unwrap() {
+                product["open_orders"] = 0.into();
+                product["fills_listed"] = 0.into();
+            }
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let orders = painted(&ctx, &mut app, LedgerTab::Orders);
+        assert!(!shows(&orders, "PROBLEM"), "{orders:?}");
+        assert!(shows(
+            &orders,
+            "No open orders at the venue in the products covered"
+        ));
+        assert!(shows(&orders, "BTC-USD (0 open of 3 orders)"), "{orders:?}");
+        assert!(!shows(&orders, "are not available from"), "{orders:?}");
+
+        let fills = painted(&ctx, &mut app, LedgerTab::Fills);
+        assert!(shows(&fills, "No fills listed in the products covered"));
+        assert!(shows(&fills, "BTC-USD (0 of 3 fills listed)"), "{fills:?}");
+        assert!(shows(&fills, "counted, not listed"), "{fills:?}");
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fixture_history_is_drawn_as_fictional_paper_rows_and_never_as_live() {
+        let (ctx, mut paper) = app(observation_fixture(), Environment::Paper);
+        let orders = painted(&ctx, &mut paper, LedgerTab::Orders);
+        for expected in [
+            "PAPER",
+            "pauli fixture history (fictional)",
+            "OPEN",
+            "1335545dd08e",
+        ] {
+            assert!(
+                shows(&orders, expected),
+                "orders miss {expected}: {orders:?}"
+            );
+        }
+        assert!(!shows(&orders, "LIVE"));
+        let fills = painted(&ctx, &mut paper, LedgerTab::Fills);
+        for expected in [
+            "PAPER",
+            "pauli fixture history (fictional)",
+            "99,950.00",
+            "USD 25.00",
+        ] {
+            assert!(shows(&fills, expected), "fills miss {expected}: {fills:?}");
+        }
+        paper.shutdown();
+
+        let (ctx, mut live) = app(observation_fixture(), Environment::Live);
+        for tab in [LedgerTab::Orders, LedgerTab::Fills] {
+            let texts = painted(&ctx, &mut live, tab);
+            assert!(shows(&texts, "PROBLEM"), "{tab:?}");
+            for hidden in ["99,950", "1335545dd08e", "OPEN"] {
+                assert!(!shows(&texts, hidden), "{tab:?} shows {hidden}");
+            }
+        }
+        live.shutdown();
     }
 
     #[test]

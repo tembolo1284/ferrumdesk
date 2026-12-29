@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Start the live desk with one command: pauli's balance and price watcher,
-# riskrt's exposure watcher, then the read-only ledger window. Closing the
-# window stops the watchers this script started.
+# Start the live desk with one command: pauli's watcher for balances,
+# prices, open orders and fills, riskrt's exposure watcher, then the
+# read-only ledger window. Closing the window stops the watchers this
+# script started.
 #
 # The script reads no credentials. It hands the path of pauli's key file to
 # pauli, which is the only program that opens it.
@@ -26,6 +27,8 @@ Settings, as environment variables:
   DESK_RISKRT_REPO     riskrt checkout         ../riskrt beside this repository
   DESK_CREDENTIALS     pauli View-only key     .env_dev in the pauli checkout
   DESK_MARKS           products to price       BTC-USD,ETH-USD,SOL-USD
+  DESK_HISTORY         orders and fills for    the DESK_MARKS products, at most 8.
+                                               none leaves them out
   DESK_WATCH_SECONDS   seconds between reads   15
   DESK_LOG_DIR         watcher logs            logs/ beside the snapshot directory
 USAGE
@@ -53,6 +56,7 @@ PAULI="${DESK_PAULI_REPO:-$parent/pauli}"
 RISKRT="${DESK_RISKRT_REPO:-$parent/riskrt}"
 CREDENTIALS="${DESK_CREDENTIALS:-$PAULI/.env_dev}"
 MARKS="${DESK_MARKS:-BTC-USD,ETH-USD,SOL-USD}"
+HISTORY="${DESK_HISTORY:-$MARKS}"
 EVERY="${DESK_WATCH_SECONDS:-15}"
 LOG_DIR="${DESK_LOG_DIR:-$(dirname "$SNAPSHOT")/logs}"
 
@@ -66,6 +70,10 @@ case "$EVERY" in
     "" | *[!0-9]*) die "DESK_WATCH_SECONDS must be a whole number, got '$EVERY'" ;;
 esac
 [ "$EVERY" -ge 10 ] && [ "$EVERY" -le 3600 ] || die "DESK_WATCH_SECONDS must be between 10 and 3600"
+if [ "$HISTORY" != "none" ]; then
+    commas="${HISTORY//[!,]/}"
+    [ "${#commas}" -lt 8 ] || die "DESK_HISTORY names more than 8 products, and pauli takes at most 8. Shorten the list, or set it to none."
+fi
 [ -d "$PAULI" ] || die "pauli checkout not found at $PAULI. Set DESK_PAULI_REPO."
 [ -d "$RISKRT" ] || die "riskrt checkout not found at $RISKRT. Set DESK_RISKRT_REPO."
 [ -f "$CREDENTIALS" ] || die "pauli key file not found at $CREDENTIALS. Set DESK_CREDENTIALS."
@@ -86,13 +94,28 @@ running() {
 pauli_pid="$(running 'desk_observation( --)? live ')"
 riskrt_pid="$(running 'desk_exposure( --)? publish ')"
 
+# A pauli watcher started without --history publishes no orders and fills.
+pauli_note="left alone"
+if [ -n "$pauli_pid" ] && [ "$HISTORY" != "none" ]; then
+    pauli_line="$(pgrep -af 'desk_observation( --)? live ' 2>/dev/null | grep -F -- " $SNAPSHOT" | head -n 1 || true)"
+    case "$pauli_line " in
+        *" --history "*) ;;
+        *) pauli_note="left alone. It was started without --history, so orders and fills stay empty until it is stopped and started again" ;;
+    esac
+fi
+
 say "snapshot     $SNAPSHOT"
 say "key file     $CREDENTIALS (path only, never read here)"
 say "limits       $POLICY"
 say "marks        $MARKS, every $EVERY seconds"
+if [ "$HISTORY" = "none" ]; then
+    say "history      off, DESK_HISTORY is none"
+else
+    say "history      open orders and recent fills for $HISTORY"
+fi
 say "logs         $LOG_DIR"
 if [ -n "$pauli_pid" ]; then
-    say "pauli watcher   already running (pid $pauli_pid), left alone"
+    say "pauli watcher   already running (pid $pauli_pid), $pauli_note"
 else
     say "pauli watcher   to start"
 fi
@@ -152,8 +175,9 @@ start() {
     say "$name started (pid $!), log $log"
 }
 if [ -z "$pauli_pid" ]; then
-    start "pauli watcher" "$PAULI" pauli-watch.log \
-        "$OBSERVATION_BIN" live "$CREDENTIALS" "$SNAPSHOT" --watch "$EVERY" --marks "$MARKS"
+    set -- "$OBSERVATION_BIN" live "$CREDENTIALS" "$SNAPSHOT" --watch "$EVERY" --marks "$MARKS"
+    [ "$HISTORY" = "none" ] || set -- "$@" --history "$HISTORY"
+    start "pauli watcher" "$PAULI" pauli-watch.log "$@"
 fi
 if [ -z "$riskrt_pid" ]; then
     start "riskrt watcher" "$RISKRT" riskrt-watch.log \

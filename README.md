@@ -63,10 +63,13 @@ is listed with the reason. Marks are reference prices: the desk computes no
 mid, spread or value from them.
 
 Add `--history BTC-USD,ETH-USD,SOL-USD` to publish the venue's open orders
-and recent fills as well, as `pauli/coinbase-history.json`. The desk reads
-and checks that file and lists it under Sources. The Working orders and
-Fills tabs do not show its rows yet. `ledger_dump` prints them. The desk
-derives nothing from a fill: no value, no position and no P&L.
+and recent fills as well, as `pauli/coinbase-history.json`. They appear on
+the Working orders and Fills tabs. An open order shows its product, side,
+status and filled size. Fills are listed newest first with the venue's
+price, size and commission, and a fill the venue sized in quote currency
+says so. Both tabs name the products covered, count the fills pauli did not
+list, and name any product pauli could not read. The desk derives nothing
+from a fill: no value, no position and no P&L.
 
 riskrt can add an exposure summary to the same directory, as
 `riskrt/crypto-exposure.json`: the value of BTC, ETH and SOL against your
@@ -81,10 +84,13 @@ desk computes none of these numbers.
 
     scripts/desk-live.sh
 
-It builds what is needed, starts pauli's watcher with marks for BTC, ETH and
-SOL, starts riskrt's exposure watcher, and opens the LIVE window. Closing
-the window stops the watchers it started. A watcher that is already
-publishing into the snapshot directory is left alone.
+It builds what is needed, starts pauli's watcher with marks, open orders
+and fills for BTC, ETH and SOL, starts riskrt's exposure watcher, and opens
+the LIVE window. Closing the window stops the watchers it started. A watcher
+that is already publishing into the snapshot directory is left alone. If it
+was started without `--history`, the script says so, and orders and fills
+stay empty until that watcher is stopped and started again.
+`DESK_HISTORY=none` leaves orders and fills out.
 
 `--no-desk` runs the watchers only, and `--check` says what would be started
 without starting anything. Paths, products and the interval are environment
@@ -127,9 +133,10 @@ hovering the amount shows every digit.
 
 What it does not show yet:
 
-- Live working orders and fills in the window. The reader accepts pauli's
-  history file, but the Working orders and Fills views do not show it yet.
-  They still say that the loaded sources carry wallet totals only.
+- The price, size and time of a working order. pauli's history read does
+  not carry them yet.
+- Orders and fills in products pauli was not asked for, and fills older
+  than pauli lists.
 - Per-order holds for a live venue. No source publishes them.
 - Paper fills. riskrt does not expose them to read-only inspection.
 - P&L. Values and limit use are shown only as riskrt measured them, and

@@ -3,6 +3,10 @@
 //! Every number shown here is text made from an exact amount that riskrt or
 //! pauli recorded. Nothing in this file does arithmetic on money.
 //!
+//! Working orders and Fills each have two kinds of rows, kept in separate
+//! tables: what riskrt's paper journals record, and what the venue itself
+//! lists, from pauli's view-only history read.
+//!
 //! A cell shows a bounded number of decimals so it always fits. Digits past
 //! that are cut, never rounded, the cut is marked, and hovering the cell
 //! shows every digit.
@@ -12,8 +16,8 @@ use crate::widgets::num_cell;
 use egui::{Color32, RichText};
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 use fd_ledger::{
-    Amount, ExposureState, Freshness, GrossState, LedgerFrame, MarkRow, Section, SourceReport,
-    SourceState,
+    Amount, ExposureState, FillRow, Freshness, GrossState, HistoryCoverage, LedgerFrame, MarkRow,
+    Section, SourceReport, SourceState, VenueFillRow,
 };
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -26,6 +30,8 @@ const CASH_PLACES: u32 = 2;
 const QUANTITY_PLACES: u32 = 8;
 /// Marks an amount that has more digits than its cell shows.
 const CUT: char = '\u{2026}';
+/// Characters of a hash a cell shows.
+const HASH_SHOWN: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LedgerTab {
@@ -218,6 +224,16 @@ fn text_right(row: &mut TableRow, text: impl Into<String>, color: Option<Color32
     });
 }
 
+/// A hash pauli published, shortened to its first twelve characters.
+/// Hovering the cell shows all of it.
+fn hash_cell(row: &mut TableRow, hash: &str) {
+    let short = hash.get(..HASH_SHOWN).unwrap_or(hash);
+    row.col(|ui| {
+        ui.add(egui::Label::new(RichText::new(short).monospace().color(MUTED)).truncate())
+            .on_hover_text(hash);
+    });
+}
+
 /// Explains the mark, on a view where at least one amount was cut.
 fn cut_note(ui: &mut egui::Ui, any_cut: bool) {
     if any_cut {
@@ -316,6 +332,60 @@ impl LedgerView<'_> {
             }
         }
         totals_only > 0 && totals_only == self.frame.loaded_ledger_sources()
+    }
+
+    /// True when pauli's order and fill history is in the snapshot, even
+    /// if it names only products pauli could not read.
+    fn has_history(&self) -> bool {
+        !self.frame.history_coverage.is_empty() || !self.frame.missing_history.is_empty()
+    }
+
+    /// One line for each history source naming the products it covers, with
+    /// `counts` saying what was found for a product. Then every product
+    /// pauli was asked for and could not read. Nothing outside these
+    /// products is covered, and the line says so.
+    fn history_coverage(
+        &self,
+        ui: &mut egui::Ui,
+        what: &str,
+        counts: impl Fn(&HistoryCoverage) -> String,
+    ) {
+        let frame = self.frame;
+        for index in 0..frame.sources.len() {
+            let products: Vec<String> = frame
+                .history_coverage
+                .iter()
+                .filter(|row| row.source == index)
+                .map(|row| format!("{} ({})", row.product, counts(row)))
+                .collect();
+            if !products.is_empty() {
+                ui.colored_label(
+                    MUTED,
+                    format!(
+                        "{} covers {}. {what} in other products are not covered.",
+                        self.source_label(index),
+                        products.join(", ")
+                    ),
+                );
+            }
+        }
+        for missing in &frame.missing_history {
+            ui.colored_label(
+                DOWN,
+                format!(
+                    "No history for {}: {}. Asked for by {}.",
+                    missing.product,
+                    missing.reason,
+                    self.source_label(missing.source)
+                ),
+            );
+        }
+    }
+
+    /// How far back a history source lists fills, counted from its read.
+    fn fill_window(&self, row: &HistoryCoverage) -> Option<Duration> {
+        let read = self.source(row.source)?.modified?;
+        read.duration_since(row.fills_from?).ok()
     }
 
     /// Said plainly when a view has nothing to show, and why.
@@ -725,6 +795,13 @@ pub fn holds(ui: &mut egui::Ui, view: &LedgerView<'_>) {
 }
 
 pub fn orders(ui: &mut egui::Ui, view: &LedgerView<'_>) {
+    if view.has_history() {
+        if !view.frame.orders.is_empty() {
+            journal_orders(ui, view);
+            ui.add_space(8.0);
+        }
+        return venue_orders(ui, view);
+    }
     let unknown = view.order_coverage(ui, "Working orders");
     if view.frame.orders.is_empty() {
         if !unknown {
@@ -732,6 +809,11 @@ pub fn orders(ui: &mut egui::Ui, view: &LedgerView<'_>) {
         }
         return;
     }
+    journal_orders(ui, view);
+}
+
+/// Working orders as riskrt's paper journals record them.
+fn journal_orders(ui: &mut egui::Ui, view: &LedgerView<'_>) {
     let columns = [
         ("Account", 270.0),
         ("Order", 140.0),
@@ -758,15 +840,83 @@ pub fn orders(ui: &mut egui::Ui, view: &LedgerView<'_>) {
     });
 }
 
+/// The orders the venue itself lists as open, from pauli's view-only
+/// history read. pauli records the product, side, status and filled size
+/// of an order, and no price, size or time.
+fn venue_orders(ui: &mut egui::Ui, view: &LedgerView<'_>) {
+    let frame = view.frame;
+    ui.colored_label(
+        MUTED,
+        "Open orders at the venue, as pauli read them with a view-only key. \
+         pauli records no price, size or time for an order yet.",
+    );
+    view.history_coverage(ui, "Orders", |row| {
+        format!("{} open of {} orders", row.open_orders, row.orders_seen)
+    });
+    if frame.venue_orders.is_empty() {
+        if !frame.history_coverage.is_empty() {
+            ui.colored_label(
+                MUTED,
+                "No open orders at the venue in the products covered.",
+            );
+        }
+        return;
+    }
+    cut_note(
+        ui,
+        frame
+            .venue_orders
+            .iter()
+            .any(|line| quantity(line.filled).cut),
+    );
+    let columns = [
+        ("Product", 110.0),
+        ("Side", 60.0),
+        ("Status", 150.0),
+        ("Filled", 150.0),
+        ("Order", 130.0),
+        ("Client order", 130.0),
+        ("Source", 410.0),
+        ("Age", 150.0),
+    ];
+    table(ui, &columns, |mut body| {
+        for line in &frame.venue_orders {
+            body.row(ROW, |mut row| {
+                cell(&mut row, line.product.as_str());
+                cell(&mut row, line.side.as_str());
+                cell(&mut row, line.status.as_str());
+                amount_cell(&mut row, "", &quantity(line.filled), "", None);
+                hash_cell(&mut row, &line.order_hash);
+                match &line.client_order_hash {
+                    Some(hash) => hash_cell(&mut row, hash),
+                    None => cell_colored(&mut row, "-", Some(MUTED)),
+                }
+                view.provenance(&mut row, line.source);
+            });
+        }
+    });
+}
+
 pub fn fills(ui: &mut egui::Ui, view: &LedgerView<'_>) {
-    let lines = match &view.frame.fills {
+    if view.has_history() {
+        let lines = view.frame.fills.rows();
+        if !lines.is_empty() {
+            journal_fills(ui, view, lines);
+            ui.add_space(8.0);
+        }
+        return venue_fills(ui, view);
+    }
+    match &view.frame.fills {
         Section::Unavailable(why) => {
             ui.colored_label(DOWN, format!("Fills are not available: {why}."));
-            return;
         }
-        Section::Rows(lines) if lines.is_empty() => return view.nothing(ui, "fills"),
-        Section::Rows(lines) => lines,
-    };
+        Section::Rows(lines) if lines.is_empty() => view.nothing(ui, "fills"),
+        Section::Rows(lines) => journal_fills(ui, view, lines),
+    }
+}
+
+/// Fills as a journal records them.
+fn journal_fills(ui: &mut egui::Ui, view: &LedgerView<'_>, lines: &[FillRow]) {
     cut_note(
         ui,
         lines.iter().any(|line| {
@@ -801,6 +951,110 @@ pub fn fills(ui: &mut egui::Ui, view: &LedgerView<'_>) {
                 let currency = format!(" {currency}");
                 amount_cell(&mut row, "", &cash(line.fee), &currency, Some(MUTED));
                 cell(&mut row, line.client_order_id.as_str());
+                view.provenance(&mut row, line.source);
+            });
+        }
+    });
+}
+
+/// The two halves of a product such as BTC-USD: what a base size and what
+/// a quote size is counted in. A product written any other way gets the
+/// plain words.
+fn size_unit(product: &str, in_quote: bool) -> &str {
+    match (product.split_once('-'), in_quote) {
+        (Some((base, quote)), false) if !base.is_empty() && !quote.contains('-') => base,
+        (Some((base, quote)), true) if !base.is_empty() && !quote.contains('-') => quote,
+        (_, false) => "base",
+        (_, true) => "quote",
+    }
+}
+
+/// A fill's size as the venue gave it: in base units to eight decimals, or
+/// in quote currency when the venue sized the fill that way. The desk
+/// converts neither into the other.
+fn fill_size(line: &VenueFillRow) -> Shown {
+    if line.size_in_quote {
+        price(line.size)
+    } else {
+        quantity(line.size)
+    }
+}
+
+/// Recent fills the venue reported, from pauli's view-only history read,
+/// newest first. Every amount is the venue's own. The desk derives nothing
+/// from a fill: no value, no position and no P&L.
+fn venue_fills(ui: &mut egui::Ui, view: &LedgerView<'_>) {
+    let frame = view.frame;
+    ui.colored_label(
+        MUTED,
+        "Fills the venue reported, as pauli read them with a view-only key. \
+         No value, position or P&L is computed from them here.",
+    );
+    view.history_coverage(ui, "Fills", |row| {
+        format!("{} of {} fills listed", row.fills_listed, row.fills_seen)
+    });
+    if frame.history_coverage.is_empty() {
+        return;
+    }
+    let window = frame
+        .history_coverage
+        .iter()
+        .find_map(|row| view.fill_window(row))
+        .map_or_else(
+            || "recent fills only".to_owned(),
+            |window| format!("the fills of the {} before its read", age_text(window)),
+        );
+    ui.colored_label(
+        MUTED,
+        format!(
+            "pauli lists {window}, up to its limit for one product. \
+             The others are counted, not listed."
+        ),
+    );
+    if frame.venue_fills.is_empty() {
+        ui.colored_label(MUTED, "No fills listed in the products covered.");
+        return;
+    }
+    ui.colored_label(
+        MUTED,
+        "Ago is the time since the trade. Age is the time since pauli read the venue.",
+    );
+    cut_note(
+        ui,
+        frame
+            .venue_fills
+            .iter()
+            .any(|line| fill_size(line).cut || price(line.price).cut || price(line.commission).cut),
+    );
+    let mut lines: Vec<&VenueFillRow> = frame.venue_fills.iter().collect();
+    lines.sort_by_key(|line| std::cmp::Reverse(line.traded_at));
+    let columns = [
+        ("Traded", 228.0),
+        ("Ago", 65.0),
+        ("Product", 75.0),
+        ("Side", 45.0),
+        ("Size", 150.0),
+        ("Price", 100.0),
+        ("Commission", 100.0),
+        ("Order", 105.0),
+        ("Source", 300.0),
+        ("Age", 150.0),
+    ];
+    table(ui, &columns, |mut body| {
+        for line in lines {
+            body.row(ROW, |mut row| {
+                cell(&mut row, line.trade_time.as_str());
+                let ago = line
+                    .age(view.now)
+                    .map_or_else(|| "unknown".to_owned(), age_text);
+                cell_colored(&mut row, ago, Some(MUTED));
+                cell(&mut row, line.product.as_str());
+                cell(&mut row, line.side.as_str());
+                let unit = format!("{} ", size_unit(&line.product, line.size_in_quote));
+                amount_cell(&mut row, &unit, &fill_size(line), "", None);
+                amount_cell(&mut row, "", &price(line.price), "", None);
+                amount_cell(&mut row, "", &price(line.commission), "", Some(MUTED));
+                hash_cell(&mut row, &line.order_hash);
                 view.provenance(&mut row, line.source);
             });
         }
@@ -983,6 +1237,17 @@ mod tests {
                     assert_eq!(prepared.exact, kept);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_fill_size_is_named_after_the_half_of_the_product_it_is_counted_in() {
+        assert_eq!(size_unit("BTC-USD", false), "BTC");
+        assert_eq!(size_unit("BTC-USD", true), "USD");
+        // A product written any other way gets the plain words.
+        for odd in ["BTCUSD", "-USD", "BTC-PERP-INTX", ""] {
+            assert_eq!(size_unit(odd, false), "base", "{odd}");
+            assert_eq!(size_unit(odd, true), "quote", "{odd}");
         }
     }
 

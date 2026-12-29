@@ -110,8 +110,8 @@ impl LedgerSource for SnapshotDir {
             match self.environment {
                 Environment::Paper => "riskrt does not expose paper fills to read-only inspection",
                 Environment::Live => {
-                    "a pauli observation carries wallet balances only, \
-                     and no live fill reader exists yet"
+                    "this snapshot holds no order and fill history. \
+                     pauli publishes it when its observation is started with --history"
                 }
             }
             .to_owned(),

@@ -38,7 +38,7 @@ export DESK_CREDENTIALS="$work/key.env"
 export DESK_OBSERVATION_BIN="$work/bin/desk_observation"
 export DESK_EXPOSURE_BIN="$work/bin/desk_exposure"
 export DESK_WINDOW_BIN="$work/bin/window"
-unset DESK_MARKS DESK_WATCH_SECONDS DESK_LOG_DIR
+unset DESK_MARKS DESK_HISTORY DESK_WATCH_SECONDS DESK_LOG_DIR
 logs="$work/snapshots/logs"
 
 watchers() { pgrep -f "$work/bin/desk_" >/dev/null 2>&1; }
@@ -47,6 +47,7 @@ watchers() { pgrep -f "$work/bin/desk_" >/dev/null 2>&1; }
 out="$(bash "$script" --check)"
 grep -q 'pauli watcher   to start' <<<"$out" || fail "check did not plan the pauli watcher: $out"
 grep -q 'riskrt watcher  to start' <<<"$out" || fail "check did not plan the riskrt watcher: $out"
+grep -q 'history      open orders and recent fills for BTC-USD,ETH-USD,SOL-USD' <<<"$out" || fail "check did not plan the history: $out"
 grep -q 'nothing was built or started' <<<"$out" || fail "check did not say it started nothing"
 [ ! -e "$logs" ] || fail "check wrote logs"
 if watchers; then fail "check started a watcher"; fi
@@ -57,6 +58,9 @@ if out="$(DESK_CREDENTIALS="$work/missing.env" bash "$script" 2>&1)"; then fail 
 grep -q 'key file not found' <<<"$out" || fail "wrong reason for a missing key file: $out"
 if out="$(DESK_POLICY="$DESK_LIVE_SNAPSHOT/policy.json" bash "$script" 2>&1)"; then fail "a limits file in the snapshot was accepted"; fi
 if out="$(DESK_WATCH_SECONDS=5 bash "$script" 2>&1)"; then fail "a 5 second interval was accepted"; fi
+nine="A-USD,B-USD,C-USD,D-USD,E-USD,F-USD,G-USD,H-USD,I-USD"
+if out="$(DESK_HISTORY="$nine" bash "$script" 2>&1)"; then fail "history for 9 products was accepted"; fi
+grep -q 'at most 8' <<<"$out" || fail "wrong reason for 9 history products: $out"
 mkdir -p "$work/paper"
 printf 'ferrumdesk-snapshot-v1 paper\n' >"$work/paper/DESK_SNAPSHOT"
 if out="$(DESK_LIVE_SNAPSHOT="$work/paper" bash "$script" 2>&1)"; then fail "a paper snapshot was accepted"; fi
@@ -69,7 +73,8 @@ pass "setup mistakes are refused and start nothing"
 #    watchers when the window closes.
 bash "$script" >"$work/run.out" 2>&1 || fail "the run failed: $(cat "$work/run.out")"
 [ "$(cat "$work/window-args")" = "--ledger $DESK_LIVE_SNAPSHOT --env live" ] || fail "window arguments: $(cat "$work/window-args")"
-grep -qx "desk_observation live $work/key.env $DESK_LIVE_SNAPSHOT --watch 15 --marks BTC-USD,ETH-USD,SOL-USD" "$logs/pauli-watch.log" \
+pauli_args="desk_observation live $work/key.env $DESK_LIVE_SNAPSHOT --watch 15 --marks BTC-USD,ETH-USD,SOL-USD"
+grep -qx "$pauli_args --history BTC-USD,ETH-USD,SOL-USD" "$logs/pauli-watch.log" \
     || fail "pauli watcher arguments: $(cat "$logs/pauli-watch.log")"
 grep -qx "desk_exposure publish $DESK_LIVE_SNAPSHOT $work/policy.json --watch 15" "$logs/riskrt-watch.log" \
     || fail "riskrt watcher arguments: $(cat "$logs/riskrt-watch.log")"
@@ -88,6 +93,7 @@ grep -q 'Ctrl-C stops them' "$work/watch.out" || fail "--no-desk did not start: 
 before="$(pgrep -f "$work/bin/desk_" | sort | tr '\n' ' ')"
 out="$(bash "$script" --check)"
 [ "$(grep -c 'already running' <<<"$out")" = "2" ] || fail "running watchers were not recognised: $out"
+if grep -q 'without --history' <<<"$out"; then fail "a watcher with history was reported as lacking it: $out"; fi
 rm -f "$work/window-args"
 bash "$script" >"$work/second.out" 2>&1 || fail "the second run failed: $(cat "$work/second.out")"
 [ -f "$work/window-args" ] || fail "the second run did not open the window"
@@ -97,5 +103,28 @@ kill "$keeper"
 wait "$keeper" 2>/dev/null || true
 if watchers; then fail "--no-desk left watchers running after it was stopped"; fi
 pass "running watchers are reused and left alone"
+
+# 5. History follows DESK_HISTORY: its own product list, or none at all. A
+#    running watcher that publishes no history is named as such.
+DESK_HISTORY=BTC-USD bash "$script" >"$work/own.out" 2>&1 || fail "the run with its own history list failed: $(cat "$work/own.out")"
+grep -qx "$pauli_args --history BTC-USD" "$logs/pauli-watch.log" \
+    || fail "pauli watcher arguments with its own history list: $(cat "$logs/pauli-watch.log")"
+DESK_HISTORY=none bash "$script" --no-desk >"$work/none.out" 2>&1 &
+keeper=$!
+for _ in $(seq 1 50); do
+    grep -q 'Ctrl-C stops them' "$work/none.out" 2>/dev/null && break
+    sleep 0.2
+done
+grep -q 'Ctrl-C stops them' "$work/none.out" || fail "--no-desk without history did not start: $(cat "$work/none.out")"
+grep -q 'history      off' "$work/none.out" || fail "the run did not say history is off: $(cat "$work/none.out")"
+grep -qx "$pauli_args" "$logs/pauli-watch.log" || fail "pauli watcher arguments without history: $(cat "$logs/pauli-watch.log")"
+out="$(bash "$script" --check)"
+grep -q 'pauli watcher   already running.*started without --history' <<<"$out" || fail "a watcher without history was not named: $out"
+out="$(DESK_HISTORY=none bash "$script" --check)"
+if grep -q 'without --history' <<<"$out"; then fail "history was asked for although DESK_HISTORY is none: $out"; fi
+kill "$keeper"
+wait "$keeper" 2>/dev/null || true
+if watchers; then fail "the run without history left watchers running"; fi
+pass "history follows DESK_HISTORY and a watcher without it is named"
 
 echo "desk-live tests passed"
