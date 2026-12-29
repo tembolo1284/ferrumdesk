@@ -62,6 +62,12 @@ the venue's book time and pauli's request. A product pauli could not price
 is listed with the reason. Marks are reference prices: the desk computes no
 mid, spread or value from them.
 
+Add `--history BTC-USD,ETH-USD,SOL-USD` to publish the venue's open orders
+and recent fills as well, as `pauli/coinbase-history.json`. The desk reads
+and checks that file and lists it under Sources. The Working orders and
+Fills tabs do not show its rows yet. `ledger_dump` prints them. The desk
+derives nothing from a fill: no value, no position and no P&L.
+
 riskrt can add an exposure summary to the same directory, as
 `riskrt/crypto-exposure.json`: the value of BTC, ETH and SOL against your
 limits, computed by riskrt. See `docs/desk-exposure.md` in the riskrt repo.
@@ -105,9 +111,9 @@ To see the window without any run of your own:
     cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-paper --env paper
     cargo run -p ferrumdesk -- --ledger crates/fd-ledger/fixtures/snapshot-observation --env paper
 
-The second holds pauli's fictional observation and marks and riskrt's
-fictional exposure summary. All three are labelled fictional and are refused
-in live mode.
+The second holds pauli's fictional observation, history and marks and
+riskrt's fictional exposure summary. All four are labelled fictional and are
+refused in live mode.
 
 ### Views and limits
 
@@ -121,9 +127,10 @@ hovering the amount shows every digit.
 
 What it does not show yet:
 
-- Live working orders, per-order holds and fills. A pauli observation
-  carries wallet totals only, and the Holds and Working orders views say so
-  instead of reporting that there are none.
+- Live working orders and fills in the window. The reader accepts pauli's
+  history file, but the Working orders and Fills views do not show it yet.
+  They still say that the loaded sources carry wallet totals only.
+- Per-order holds for a live venue. No source publishes them.
 - Paper fills. riskrt does not expose them to read-only inspection.
 - P&L. Values and limit use are shown only as riskrt measured them, and
   only for BTC, ETH and SOL. The desk computes nothing from marks.

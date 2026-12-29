@@ -6,7 +6,7 @@
 //! turned into text.
 //!
 //! Sources are read from a snapshot directory. It holds copies of riskrt
-//! journals and the observation file pauli publishes for display. The desk
+//! journals and the files pauli and riskrt publish for display. The desk
 //! must not open files that pauli or riskrt are writing to, because their
 //! readers take file locks that can make a writer fail.
 
@@ -15,6 +15,7 @@
 mod amount;
 mod model;
 mod pauli;
+mod pauli_history;
 mod pauli_marks;
 mod riskrt;
 mod riskrt_exposure;
@@ -24,8 +25,9 @@ mod source;
 pub use amount::{Amount, MAX_SCALE};
 pub use model::{
     Alert, BalanceRow, Environment, ExposureMeasure, ExposureRow, ExposureState, FillRow,
-    Freshness, GrossRow, GrossState, HoldRow, LedgerFrame, MarkRow, MissingMark, OrderRow, Origin,
-    OutsideRow, PositionRow, ProductAmount, Scope, Section, SourceReport, SourceState,
+    Freshness, GrossRow, GrossState, HistoryCoverage, HoldRow, LedgerFrame, MarkRow,
+    MissingHistory, MissingMark, OrderRow, Origin, OutsideRow, PositionRow, ProductAmount, Scope,
+    Section, SourceReport, SourceState, VenueFillRow, VenueOrderRow,
 };
 pub use snapshot::{SnapshotDir, MARKER_FILE, MARKER_PREFIX};
 pub use source::LedgerSource;

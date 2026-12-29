@@ -62,6 +62,10 @@ pub enum Origin {
     RiskrtExposure,
     /// riskrt's fictional exposure fixture. Never shown as live.
     RiskrtExposureFixture,
+    /// pauli's view-only read of a live venue's own orders and fills.
+    PauliHistory,
+    /// pauli's fictional history fixture. Never shown as live.
+    PauliHistoryFixture,
 }
 
 impl Origin {
@@ -74,6 +78,8 @@ impl Origin {
             Self::PauliMarksFixture => "pauli fixture marks (fictional)",
             Self::RiskrtExposure => "riskrt exposure summary",
             Self::RiskrtExposureFixture => "riskrt fixture exposure (fictional)",
+            Self::PauliHistory => "pauli venue history",
+            Self::PauliHistoryFixture => "pauli fixture history (fictional)",
         }
     }
 
@@ -86,26 +92,34 @@ impl Origin {
             | Self::PauliMarks
             | Self::PauliMarksFixture
             | Self::RiskrtExposure
-            | Self::RiskrtExposureFixture => "observed",
+            | Self::RiskrtExposureFixture
+            | Self::PauliHistory
+            | Self::PauliHistoryFixture => "observed",
         }
     }
 
     /// Whether the source records an account: balances, positions, holds
     /// or orders. Marks are market data and an exposure summary is a
-    /// measurement, so neither records an account.
+    /// measurement, so neither records an account. A venue history lists
+    /// orders and fills for the products it was asked for and carries no
+    /// balance, so it does not count as an account either.
     pub const fn is_ledger(self) -> bool {
         match self {
             Self::RiskrtPaperJournal | Self::PauliObservation | Self::PauliFixture => true,
             Self::PauliMarks
             | Self::PauliMarksFixture
             | Self::RiskrtExposure
-            | Self::RiskrtExposureFixture => false,
+            | Self::RiskrtExposureFixture
+            | Self::PauliHistory
+            | Self::PauliHistoryFixture => false,
         }
     }
 
     /// Whether the source records individual orders and their holds. An
     /// observation carries wallet totals only, so the absence of an order
-    /// row from it says nothing about working orders.
+    /// row from it says nothing about working orders. A venue history
+    /// covers only the products it names and records no hold, so it does
+    /// not answer for the account as a whole either.
     pub const fn has_order_detail(self) -> bool {
         match self {
             Self::RiskrtPaperJournal => true,
@@ -114,7 +128,9 @@ impl Origin {
             | Self::PauliMarks
             | Self::PauliMarksFixture
             | Self::RiskrtExposure
-            | Self::RiskrtExposureFixture => false,
+            | Self::RiskrtExposureFixture
+            | Self::PauliHistory
+            | Self::PauliHistoryFixture => false,
         }
     }
 }
@@ -271,6 +287,71 @@ pub struct FillRow {
     pub fee_currency: Option<String>,
     /// Execution time exactly as recorded.
     pub executed_at: String,
+}
+
+/// An order the venue still lists as open, from pauli's view-only read of
+/// the venue's own history. Identifiers are the hashes pauli published,
+/// never the venue's own. The read carries no order price, size or time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VenueOrderRow {
+    pub source: usize,
+    pub product: String,
+    pub order_hash: String,
+    /// Absent when the venue gave no client identifier.
+    pub client_order_hash: Option<String>,
+    pub side: String,
+    /// The venue's status word, as recorded.
+    pub status: String,
+    pub filled: Amount,
+}
+
+/// One execution the venue reported, as pauli recorded it. Nothing is
+/// derived here: no base amount for a quote-sized fill, no value and no
+/// fee currency.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VenueFillRow {
+    pub source: usize,
+    pub product: String,
+    pub fill_hash: String,
+    pub order_hash: String,
+    pub side: String,
+    pub price: Amount,
+    pub size: Amount,
+    /// True when `size` is in quote currency, not in base units.
+    pub size_in_quote: bool,
+    pub commission: Amount,
+    /// The venue's trade time exactly as recorded.
+    pub trade_time: String,
+    /// The same moment, as pauli read it.
+    pub traded_at: Option<SystemTime>,
+}
+
+impl VenueFillRow {
+    pub fn age(&self, now: SystemTime) -> Option<Duration> {
+        now.duration_since(self.traded_at?).ok()
+    }
+}
+
+/// What pauli's history read covers for one product: how many orders and
+/// fills the venue returned and how many of them are listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCoverage {
+    pub source: usize,
+    pub product: String,
+    pub orders_seen: u64,
+    pub open_orders: u64,
+    pub fills_seen: u64,
+    pub fills_listed: u64,
+    /// Fills older than this moment are counted, not listed.
+    pub fills_from: Option<SystemTime>,
+}
+
+/// A product whose history the owner asked for and could not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingHistory {
+    pub source: usize,
+    pub product: String,
+    pub reason: String,
 }
 
 /// A reference price for one product, as its owner observed it. It is not
@@ -434,6 +515,13 @@ pub struct LedgerFrame {
     pub exposure: Vec<ExposureRow>,
     pub exposure_gross: Vec<GrossRow>,
     pub exposure_outside: Vec<OutsideRow>,
+    /// Orders the venue still lists as open, from pauli's history read.
+    /// Kept apart from `orders`, which riskrt's paper journals record.
+    pub venue_orders: Vec<VenueOrderRow>,
+    /// Recent fills the venue reported, from pauli's history read.
+    pub venue_fills: Vec<VenueFillRow>,
+    pub history_coverage: Vec<HistoryCoverage>,
+    pub missing_history: Vec<MissingHistory>,
 }
 
 impl LedgerFrame {
@@ -455,6 +543,10 @@ impl LedgerFrame {
             exposure: Vec::new(),
             exposure_gross: Vec::new(),
             exposure_outside: Vec::new(),
+            venue_orders: Vec::new(),
+            venue_fills: Vec::new(),
+            history_coverage: Vec::new(),
+            missing_history: Vec::new(),
         }
     }
 

@@ -2,8 +2,8 @@
 //!
 //! This module also opens every sealed JSON file in a snapshot: it checks
 //! the envelope and the checksum, then hands marks to
-//! [`crate::pauli_marks`] and riskrt's exposure summary to
-//! [`crate::riskrt_exposure`].
+//! [`crate::pauli_marks`], orders and fills to [`crate::pauli_history`]
+//! and riskrt's exposure summary to [`crate::riskrt_exposure`].
 //!
 //! pauli reads the venue with a View-only key and publishes the latest wallet
 //! balances as one JSON file. Every amount shown comes from pauli's decimal
@@ -17,6 +17,7 @@ use crate::model::{
     Alert, BalanceRow, Environment, LedgerFrame, Origin, PositionRow, Scope, SourceReport,
     SourceState,
 };
+use crate::pauli_history::{self, History};
 use crate::pauli_marks::{self, Marks};
 use crate::riskrt_exposure::{self, Exposure};
 use crate::Amount;
@@ -36,7 +37,7 @@ const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_DECIMALS: usize = 18;
 const MAX_DECIMAL_TEXT: usize = 64;
 const MAX_ALERTS: usize = 6;
-const HASH_PREFIX: usize = 12;
+pub(crate) const HASH_PREFIX: usize = 12;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +122,7 @@ enum Artifact {
     Observation(Observation),
     Marks(Marks),
     Exposure(Exposure),
+    History(History),
 }
 
 /// Read one pauli file and add it to the frame. The file is shown
@@ -144,6 +146,7 @@ pub(crate) fn load(path: &Path, frame: &mut LedgerFrame) {
         Ok(Artifact::Exposure(exposure)) => {
             riskrt_exposure::apply(exposure, source, report, frame);
         }
+        Ok(Artifact::History(history)) => pauli_history::apply(history, source, report, frame),
         Err(reason) => {
             report.state = SourceState::Unreadable(reason);
             frame.sources.push(report);
@@ -232,7 +235,12 @@ fn open(bytes: &[u8]) -> Result<Artifact, String> {
             shown(&error.to_string(), 120)
         )
     })?;
-    let known = [SCHEMA, pauli_marks::SCHEMA, riskrt_exposure::SCHEMA];
+    let known = [
+        SCHEMA,
+        pauli_marks::SCHEMA,
+        pauli_history::SCHEMA,
+        riskrt_exposure::SCHEMA,
+    ];
     if !known.contains(&envelope.schema.as_str()) {
         return Err(format!(
             "unsupported schema {}",
@@ -246,6 +254,8 @@ fn open(bytes: &[u8]) -> Result<Artifact, String> {
         observation(envelope.body).map(Artifact::Observation)
     } else if envelope.schema == pauli_marks::SCHEMA {
         pauli_marks::parse(envelope.body).map(Artifact::Marks)
+    } else if envelope.schema == pauli_history::SCHEMA {
+        pauli_history::parse(envelope.body).map(Artifact::History)
     } else {
         riskrt_exposure::parse(envelope.body).map(Artifact::Exposure)
     }
@@ -255,7 +265,9 @@ fn open(bytes: &[u8]) -> Result<Artifact, String> {
 fn parse(bytes: &[u8]) -> Result<Observation, String> {
     match open(bytes)? {
         Artifact::Observation(observation) => Ok(observation),
-        Artifact::Marks(_) | Artifact::Exposure(_) => Err("file does not hold balances".to_owned()),
+        Artifact::Marks(_) | Artifact::Exposure(_) | Artifact::History(_) => {
+            Err("file does not hold balances".to_owned())
+        }
     }
 }
 

@@ -140,6 +140,14 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
             frame.exposure.len(),
             frame.exposure_outside.len()
         );
+        println!(
+            "HISTORY  {} products covered, {} open venue orders, {} venue fills listed, \
+             {} products without history. Amounts not printed.",
+            frame.history_coverage.len(),
+            frame.venue_orders.len(),
+            frame.venue_fills.len(),
+            frame.missing_history.len()
+        );
         return;
     }
 
@@ -316,6 +324,58 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
             }
         }
     }
+
+    println!("\nVENUE ORDERS AND FILLS (pauli view-only history, display aid)");
+    for row in &frame.history_coverage {
+        println!(
+            "  #{} {}  {} orders seen, {} open. {} fills seen, {} listed",
+            row.source,
+            row.product,
+            row.orders_seen,
+            row.open_orders,
+            row.fills_seen,
+            row.fills_listed
+        );
+    }
+    for row in &frame.venue_orders {
+        println!(
+            "  #{} open  {} {} {}  filled {}  order {}",
+            row.source,
+            row.product,
+            row.side,
+            row.status,
+            row.filled,
+            short(&row.order_hash)
+        );
+    }
+    for row in &frame.venue_fills {
+        println!(
+            "  #{} fill  {}  {} {}  price {}  size {}{}  commission {}  order {}",
+            row.source,
+            row.trade_time,
+            row.product,
+            row.side,
+            row.price,
+            row.size,
+            if row.size_in_quote { " in quote" } else { "" },
+            row.commission,
+            short(&row.order_hash)
+        );
+    }
+    for row in &frame.missing_history {
+        println!(
+            "  #{} {}  no history: {}",
+            row.source, row.product, row.reason
+        );
+    }
+    if frame.history_coverage.is_empty() && frame.missing_history.is_empty() {
+        println!("  not in this snapshot");
+    }
+}
+
+/// The first twelve characters of a hash pauli published.
+fn short(hash: &str) -> &str {
+    hash.get(..12).unwrap_or(hash)
 }
 
 fn main() -> ExitCode {

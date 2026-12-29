@@ -100,7 +100,8 @@ fn riskrt_fixture_is_shown_as_fictional_paper_exposure() {
     let frame = read(&fixture(), Environment::Paper);
 
     assert!(frame.problems.is_empty(), "{:?}", frame.problems);
-    assert_eq!(frame.loaded_sources(), 3);
+    // Balances, history, marks and riskrt's exposure summary.
+    assert_eq!(frame.loaded_sources(), 4);
     assert_eq!(frame.loaded_ledger_sources(), 1);
     let index = frame
         .sources

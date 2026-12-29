@@ -36,6 +36,15 @@ too.
 | --- | --- |
 | `riskrt/crypto-exposure.json` | `desk-exposure-v1.json` |
 
+One more pauli file, a byte-for-byte copy of pauli's own fixture at pauli
+commit `9ee8d77`. pauli's `desk_observation fixture --history` action wrote
+it. It holds fictional open orders and fills for the same fictional
+portfolio, and its environment is `fixture` too.
+
+| Fixture | Copied from, under `pauli/crates/pauli-submit/fixtures/` |
+| --- | --- |
+| `pauli/coinbase-history.json` | `desk-history-v1.json` |
+
 No live file is kept here. Tests that need one build it at run time from the
 fictional values.
 

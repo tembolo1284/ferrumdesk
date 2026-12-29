@@ -85,10 +85,10 @@ fn pauli_fixture_is_shown_as_fictional_paper_data() {
     let frame = read(&fixture(), Environment::Paper);
 
     assert!(frame.problems.is_empty(), "{:?}", frame.problems);
-    // The fixture snapshot also holds pauli's fictional marks and riskrt's
-    // fictional exposure summary, covered in tests/marks.rs and
-    // tests/exposure.rs. Balances come first.
-    assert_eq!(frame.sources.len(), 3);
+    // The fixture snapshot also holds pauli's fictional history and marks
+    // and riskrt's fictional exposure summary, covered in tests/history.rs,
+    // tests/marks.rs and tests/exposure.rs. Balances come first.
+    assert_eq!(frame.sources.len(), 4);
     assert_eq!(frame.loaded_ledger_sources(), 1);
     let source = &frame.sources[0];
     assert_eq!(source.state, SourceState::Loaded);

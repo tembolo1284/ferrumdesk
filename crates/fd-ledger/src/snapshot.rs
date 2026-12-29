@@ -11,13 +11,15 @@
 //!
 //! Two kinds of artifact are read. A file that starts with riskrt's paper
 //! journal magic is a journal copy. A `.json` file is a sealed file from
-//! pauli (an observation of balances, or public marks) or from riskrt (an
-//! exposure summary). Each is published whole by renaming it into place.
+//! pauli (an observation of balances, public marks, or the venue's open
+//! orders and recent fills) or from riskrt (an exposure summary). Each is
+//! published whole by renaming it into place.
 //! Names that start with a dot are skipped, so a file still being staged is
 //! never read.
 
 use crate::model::{Environment, LedgerFrame, Section};
 use crate::pauli;
+use crate::pauli_history;
 use crate::riskrt;
 use crate::source::LedgerSource;
 use std::fs::{self, File};
@@ -102,6 +104,7 @@ impl LedgerSource for SnapshotDir {
                 .problems
                 .push("no ledger artifacts in this snapshot".to_owned());
         }
+        pauli_history::check_portfolios(&mut frame);
 
         frame.fills = Section::Unavailable(
             match self.environment {
