@@ -956,6 +956,72 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn a_coin_riskrt_measures_in_a_finer_tick_draws_with_its_exact_price() {
+        let root = live_snapshot("risk-fine-tick", Duration::from_secs(5));
+        add_live_marks(&root, Duration::from_secs(5), |_| {});
+        // riskrt's own line for 1000.5 ADA, with the shares and the gross
+        // it writes beside it.
+        add_live_exposure(&root, Duration::from_secs(5), |body| {
+            let as_of = body["evidence_as_of_ms"].clone();
+            body["assets"][0]["concentration_bps"] = 4868.into();
+            body["assets"][1]["concentration_bps"] = 3895.into();
+            body["assets"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "status": "measured",
+                    "product": "ADA-USD",
+                    "total": "1000.5",
+                    "available": "1000.5",
+                    "position_lots": 100_050_000_000_u64,
+                    "bid": "0.3812",
+                    "ask": "0.38125",
+                    "mark_ticks": 381_250,
+                    "price_scale": 6,
+                    "as_of_ms": as_of,
+                    "marked_usd": "381.45",
+                    "limit_usd": "500.00",
+                    "utilization_bps": 7629,
+                    "headroom_usd": "118.55",
+                    "excess_usd": "0.00",
+                    "breached": false,
+                    "concentration_bps": 1238,
+                }));
+            body["gross"] = serde_json::json!({
+                "status": "measured",
+                "marked_usd": "3081.47",
+                "limit_usd": "5000.00",
+                "utilization_bps": 6163,
+                "headroom_usd": "1918.53",
+                "excess_usd": "0.00",
+                "breached": false,
+            });
+        });
+        let (ctx, mut app) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let risk = painted(&ctx, &mut app, LedgerTab::Risk);
+        for expected in [
+            "LIVE",
+            "3 of 3 sources loaded",
+            "ADA-USD",
+            "0.38125",
+            "381.45",
+            "76.29%",
+            "12.38%",
+            "3,081.47",
+            "1,500.01",
+        ] {
+            assert!(shows(&risk, expected), "risk misses {expected}: {risk:?}");
+        }
+        for unwanted in ["PROBLEM", "STALE", "UNKNOWN"] {
+            assert!(!shows(&risk, unwanted), "{risk:?}");
+        }
+
+        app.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Add pauli's order and fill history, read `age` ago, to a live
     /// snapshot. The rows are the fixture's fictional ones, moved so they
     /// are as old at that read as they are in the fixture. The trade time

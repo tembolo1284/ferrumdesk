@@ -26,6 +26,8 @@ const QUOTE: &str = "USD";
 const VALUATION: &str = "ask";
 const QUANTITY_SCALE: u32 = 8;
 const PRICE_SCALE: u32 = 2;
+/// The finest tick a line may state for itself, in decimals.
+const MAX_PRICE_SCALE: u32 = 18;
 const MAX_PRODUCTS: usize = 16;
 const MAX_OUTSIDE: usize = 256;
 
@@ -95,6 +97,11 @@ enum AssetLine {
         ask: String,
         #[serde(rename = "mark_ticks")]
         _mark_ticks: u64,
+        // Present only when riskrt measured this product in a finer tick
+        // than the file's `units.price_scale`, as it does for a coin
+        // priced near a dollar.
+        #[serde(default)]
+        price_scale: Option<u8>,
         as_of_ms: u64,
         marked_usd: String,
         limit_usd: String,
@@ -321,6 +328,7 @@ fn line(asset: &AssetLine) -> Option<Line> {
             available,
             bid,
             ask,
+            price_scale,
             as_of_ms,
             marked_usd,
             limit_usd,
@@ -331,6 +339,13 @@ fn line(asset: &AssetLine) -> Option<Line> {
             concentration_bps,
             ..
         } => {
+            // A line states a tick of its own only when it is finer than
+            // the file's.
+            if price_scale
+                .is_some_and(|scale| !(PRICE_SCALE + 1..=MAX_PRICE_SCALE).contains(&scale.into()))
+            {
+                return None;
+            }
             let limit = money(limit_usd)?;
             let headroom = money(headroom_usd)?;
             let excess = money(excess_usd)?;

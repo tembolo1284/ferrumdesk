@@ -26,7 +26,8 @@ Settings, as environment variables:
   DESK_PAULI_REPO      pauli checkout          ../pauli beside this repository
   DESK_RISKRT_REPO     riskrt checkout         ../riskrt beside this repository
   DESK_CREDENTIALS     pauli View-only key     .env_dev in the pauli checkout
-  DESK_MARKS           products to price       BTC-USD,ETH-USD,SOL-USD
+  DESK_MARKS           products to price       BTC-USD,ETH-USD,SOL-USD,
+                                               ADA-USD,XRP-USD,LINK-USD
   DESK_HISTORY         orders and fills for    the DESK_MARKS products, at most 8.
                                                none leaves them out
   DESK_WATCH_SECONDS   seconds between reads   15
@@ -55,7 +56,7 @@ POLICY="${DESK_POLICY:-$HOME/desk-snapshots/exposure-policy.json}"
 PAULI="${DESK_PAULI_REPO:-$parent/pauli}"
 RISKRT="${DESK_RISKRT_REPO:-$parent/riskrt}"
 CREDENTIALS="${DESK_CREDENTIALS:-$PAULI/.env_dev}"
-MARKS="${DESK_MARKS:-BTC-USD,ETH-USD,SOL-USD}"
+MARKS="${DESK_MARKS:-BTC-USD,ETH-USD,SOL-USD,ADA-USD,XRP-USD,LINK-USD}"
 HISTORY="${DESK_HISTORY:-$MARKS}"
 EVERY="${DESK_WATCH_SECONDS:-15}"
 LOG_DIR="${DESK_LOG_DIR:-$(dirname "$SNAPSHOT")/logs}"

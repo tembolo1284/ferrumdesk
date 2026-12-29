@@ -299,6 +299,104 @@ fn an_unknown_product_is_shown_as_unknown_with_no_total() {
     );
 }
 
+/// The fixture summary, live, with 1000.5 ADA added. The ADA line, the
+/// shares and the gross are what riskrt's own code writes for it. riskrt
+/// measures ADA in a tick of 0.000001 USD and says so on the line.
+fn body_with_ada() -> Value {
+    let mut body = live_body();
+    body["assets"][0]["concentration_bps"] = json!(4868);
+    body["assets"][1]["concentration_bps"] = json!(3895);
+    body["assets"].as_array_mut().unwrap().push(json!({
+        "status": "measured",
+        "product": "ADA-USD",
+        "total": "1000.5",
+        "available": "1000.5",
+        "position_lots": 100_050_000_000_u64,
+        "bid": "0.3812",
+        "ask": "0.38125",
+        "mark_ticks": 381_250,
+        "price_scale": 6,
+        "as_of_ms": EVIDENCE_MS,
+        "marked_usd": "381.45",
+        "limit_usd": "500.00",
+        "utilization_bps": 7629,
+        "headroom_usd": "118.55",
+        "excess_usd": "0.00",
+        "breached": false,
+        "concentration_bps": 1238,
+    }));
+    body["gross"] = json!({
+        "status": "measured",
+        "marked_usd": "3081.47",
+        "limit_usd": "5000.00",
+        "utilization_bps": 6163,
+        "headroom_usd": "1918.53",
+        "excess_usd": "0.00",
+        "breached": false,
+    });
+    body
+}
+
+#[test]
+fn a_line_measured_in_a_finer_tick_is_read_with_its_exact_price() {
+    let frame = read_live("exposure-fine-tick", &body_with_ada());
+    assert_eq!(frame.sources[0].state, SourceState::Loaded);
+    assert_eq!(
+        frame.sources[0].detail.as_deref(),
+        Some("4 covered products: 4 measured, 0 unknown. Gross measured. 0 wallets outside")
+    );
+
+    // The desk shows riskrt's exact quantity, price and value. It does
+    // not use the tick for anything.
+    let ada = &frame.exposure[3];
+    assert_eq!(ada.product, "ADA-USD");
+    assert_eq!(ada.limit.to_string(), "500.00");
+    let measure = ada.measure().unwrap();
+    assert_eq!(measure.quantity.to_string(), "1000.5");
+    assert_eq!(measure.mark.to_string(), "0.38125");
+    assert_eq!(measure.value.to_string(), "381.45");
+    assert_eq!(measure.utilization_bps, 7629);
+    assert_eq!(measure.concentration_bps, Some(1238));
+    assert!(!measure.breached);
+
+    // The lines in a tick of one cent are read as before.
+    let btc = frame.exposure[0].measure().unwrap();
+    assert_eq!(btc.mark.to_string(), "100000.01");
+    assert_eq!(btc.value.to_string(), "1500.01");
+    match &frame.exposure_gross[0].state {
+        GrossState::Measured { value, .. } => assert_eq!(value.to_string(), "3081.47"),
+        other => panic!("expected a measured gross, got {other:?}"),
+    }
+
+    // A line may state a tick only when it is finer than the file's.
+    for (name, scale) in [("cent", json!(2)), ("zero", json!(0)), ("deep", json!(19))] {
+        let reason = unreadable(&format!("exposure-tick-{name}"), |body| {
+            *body = body_with_ada();
+            body["assets"][3]["price_scale"] = scale;
+        });
+        assert_eq!(reason, "inconsistent exposure line", "{name}");
+    }
+    for (name, scale) in [("text", json!("6")), ("huge", json!(300))] {
+        let reason = unreadable(&format!("exposure-tick-{name}"), |body| {
+            *body = body_with_ada();
+            body["assets"][3]["price_scale"] = scale;
+        });
+        assert!(reason.contains("layout"), "{name}: {reason}");
+    }
+
+    // An unknown line has no price and so no tick.
+    let reason = unreadable("exposure-tick-unknown", |body| {
+        body["assets"][2] = json!({
+            "status": "unknown",
+            "product": "SOL-USD",
+            "limit_usd": "500.00",
+            "reason": "pauli published no SOL-USD mark",
+            "price_scale": 6,
+        });
+    });
+    assert!(reason.contains("layout"), "{reason}");
+}
+
 #[test]
 fn a_file_that_claims_more_than_a_summary_is_refused_whole() {
     for flag in [

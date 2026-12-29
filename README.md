@@ -72,8 +72,9 @@ list, and name any product pauli could not read. The desk derives nothing
 from a fill: no value, no position and no P&L.
 
 riskrt can add an exposure summary to the same directory, as
-`riskrt/crypto-exposure.json`: the value of BTC, ETH and SOL against your
-limits, computed by riskrt. See `docs/desk-exposure.md` in the riskrt repo.
+`riskrt/crypto-exposure.json`: the value of each product in your limits
+file against its limit, computed by riskrt. The file may name BTC, ETH, SOL,
+ADA, XRP and LINK. See `docs/desk-exposure.md` in the riskrt repo.
 The desk reads and checks that file and shows it on the Risk tab: quantity,
 mark, value, limit, share of the limit used and share of the gross for each
 product, then the gross line. A breached limit and a product riskrt could
@@ -85,9 +86,10 @@ desk computes none of these numbers.
     scripts/desk-live.sh
 
 It builds what is needed, starts pauli's watcher with marks, open orders
-and fills for BTC, ETH and SOL, starts riskrt's exposure watcher, and opens
-the LIVE window. Closing the window stops the watchers it started. A watcher
-that is already publishing into the snapshot directory is left alone. If it
+and fills for BTC, ETH, SOL, ADA, XRP and LINK, starts riskrt's exposure
+watcher, and opens the LIVE window. Closing the window stops the watchers
+it started. A watcher that is already publishing into the snapshot
+directory is left alone. If it
 was started without `--history`, the script says so, and orders and fills
 stay empty until that watcher is stopped and started again.
 `DESK_HISTORY=none` leaves orders and fills out.
@@ -140,7 +142,8 @@ What it does not show yet:
 - Per-order holds for a live venue. No source publishes them.
 - Paper fills. riskrt does not expose them to read-only inspection.
 - P&L. Values and limit use are shown only as riskrt measured them, and
-  only for BTC, ETH and SOL. The desk computes nothing from marks.
+  only for the products in your limits file. The desk computes nothing
+  from marks.
 - Venues other than Coinbase spot.
 
 `cargo run -p fd-ledger --example ledger_dump -- <dir> --env paper|live`

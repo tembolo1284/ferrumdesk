@@ -47,7 +47,9 @@ watchers() { pgrep -f "$work/bin/desk_" >/dev/null 2>&1; }
 out="$(bash "$script" --check)"
 grep -q 'pauli watcher   to start' <<<"$out" || fail "check did not plan the pauli watcher: $out"
 grep -q 'riskrt watcher  to start' <<<"$out" || fail "check did not plan the riskrt watcher: $out"
-grep -q 'history      open orders and recent fills for BTC-USD,ETH-USD,SOL-USD' <<<"$out" || fail "check did not plan the history: $out"
+six="BTC-USD,ETH-USD,SOL-USD,ADA-USD,XRP-USD,LINK-USD"
+grep -q "marks        $six, every 15 seconds" <<<"$out" || fail "check did not plan the marks: $out"
+grep -q "history      open orders and recent fills for $six" <<<"$out" || fail "check did not plan the history: $out"
 grep -q 'nothing was built or started' <<<"$out" || fail "check did not say it started nothing"
 [ ! -e "$logs" ] || fail "check wrote logs"
 if watchers; then fail "check started a watcher"; fi
@@ -73,8 +75,8 @@ pass "setup mistakes are refused and start nothing"
 #    watchers when the window closes.
 bash "$script" >"$work/run.out" 2>&1 || fail "the run failed: $(cat "$work/run.out")"
 [ "$(cat "$work/window-args")" = "--ledger $DESK_LIVE_SNAPSHOT --env live" ] || fail "window arguments: $(cat "$work/window-args")"
-pauli_args="desk_observation live $work/key.env $DESK_LIVE_SNAPSHOT --watch 15 --marks BTC-USD,ETH-USD,SOL-USD"
-grep -qx "$pauli_args --history BTC-USD,ETH-USD,SOL-USD" "$logs/pauli-watch.log" \
+pauli_args="desk_observation live $work/key.env $DESK_LIVE_SNAPSHOT --watch 15 --marks $six"
+grep -qx "$pauli_args --history $six" "$logs/pauli-watch.log" \
     || fail "pauli watcher arguments: $(cat "$logs/pauli-watch.log")"
 grep -qx "desk_exposure publish $DESK_LIVE_SNAPSHOT $work/policy.json --watch 15" "$logs/riskrt-watch.log" \
     || fail "riskrt watcher arguments: $(cat "$logs/riskrt-watch.log")"
