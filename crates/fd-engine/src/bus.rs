@@ -14,7 +14,9 @@ pub struct Bus {
 pub type Subscription = Receiver<Event>;
 
 impl Bus {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     pub fn subscribe(&self, capacity: usize) -> Subscription {
         let (tx, rx) = crossbeam_channel::bounded(capacity);
@@ -27,10 +29,15 @@ impl Bus {
         let mut subs = self.subs.lock();
         subs.retain(|tx| match tx.try_send(ev.clone()) {
             Ok(()) => true,
-            Err(TrySendError::Full(_)) => { tracing::warn!("subscriber lagging; dropped event"); true }
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("subscriber lagging; dropped event");
+                true
+            }
             Err(TrySendError::Disconnected(_)) => false,
         });
     }
 
-    pub fn subscriber_count(&self) -> usize { self.subs.lock().len() }
+    pub fn subscriber_count(&self) -> usize {
+        self.subs.lock().len()
+    }
 }

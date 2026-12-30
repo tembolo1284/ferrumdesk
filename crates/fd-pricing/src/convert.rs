@@ -27,20 +27,37 @@ pub mod fq {
     }
 
     pub fn side(p: PayReceive) -> SwapSide {
-        match p { PayReceive::Pay => SwapSide::PayFixed, PayReceive::Receive => SwapSide::ReceiveFixed }
+        match p {
+            PayReceive::Pay => SwapSide::PayFixed,
+            PayReceive::Receive => SwapSide::ReceiveFixed,
+        }
     }
 
-    pub fn date(d: chrono::NaiveDate) -> Date { to_fq(d) }
+    pub fn date(d: chrono::NaiveDate) -> Date {
+        to_fq(d)
+    }
 
     /// fd `OvernightSwap` → fq `OisSwap` on USD SOFR conventions (annual Act/360,
     /// ModFollowing, T+2 pay lag), per unit notional. Matches `OisSwap::usd_sofr`,
     /// which is what riskrt prices with.
     pub fn ois(s: &OvernightSwap, notional: f64) -> Result<OisSwap, SwapError> {
-        OisSwap::usd_sofr(to_fq(s.effective), to_fq(s.maturity), side(s.fixed_leg), notional, s.fixed_rate)
+        OisSwap::usd_sofr(
+            to_fq(s.effective),
+            to_fq(s.maturity),
+            side(s.fixed_leg),
+            notional,
+            s.fixed_rate,
+        )
     }
 
     /// Spot-starting swap for a tenor, the way the sim/config quotes them.
-    pub fn ois_spot(trade_date: chrono::NaiveDate, tenor: Tenor, p: PayReceive, notional: f64, rate: f64) -> Result<OisSwap, SwapError> {
+    pub fn ois_spot(
+        trade_date: chrono::NaiveDate,
+        tenor: Tenor,
+        p: PayReceive,
+        notional: f64,
+        rate: f64,
+    ) -> Result<OisSwap, SwapError> {
         OisSwap::usd_sofr_spot(to_fq(trade_date), to_period(tenor), side(p), notional, rate)
     }
 }

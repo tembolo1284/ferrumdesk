@@ -16,7 +16,10 @@ pub struct Jacobian {
 impl Jacobian {
     fn build(curve: &Arc<dyn DiscountCurve>, tenors: &[Tenor], h: f64) -> Self {
         let r = curve.reference_date();
-        let dates: Vec<_> = tenors.iter().map(|t| fd_market::curve::add_tenor(r, *t)).collect();
+        let dates: Vec<_> = tenors
+            .iter()
+            .map(|t| fd_market::curve::add_tenor(r, *t))
+            .collect();
         let z0: Vec<f64> = dates.iter().map(|d| curve.zero_rate(*d)).collect();
         let n = tenors.len();
         let mut jt = vec![0.0; n * n];
@@ -34,7 +37,13 @@ impl Jacobian {
     /// sensitivities to 1bp par-quote bumps.  par_k = Σ_i zero_i · ∂zero_i/∂par_k.
     pub fn zero_to_par(&self, zero_sens: &[f64]) -> Vec<f64> {
         debug_assert_eq!(zero_sens.len(), self.n);
-        (0..self.n).map(|k| (0..self.n).map(|i| zero_sens[i] * self.jt[k * self.n + i]).sum()).collect()
+        (0..self.n)
+            .map(|k| {
+                (0..self.n)
+                    .map(|i| zero_sens[i] * self.jt[k * self.n + i])
+                    .sum()
+            })
+            .collect()
     }
 }
 
@@ -46,9 +55,19 @@ pub struct JacobianCache {
 }
 
 impl JacobianCache {
-    pub fn get_or_build(&self, seq: u64, curve: &Arc<dyn DiscountCurve>, tenors: &[Tenor], h: f64) -> Arc<Jacobian> {
+    pub fn get_or_build(
+        &self,
+        seq: u64,
+        curve: &Arc<dyn DiscountCurve>,
+        tenors: &[Tenor],
+        h: f64,
+    ) -> Arc<Jacobian> {
         let mut g = self.inner.lock();
-        if let Some((s, j)) = &*g { if *s == seq { return Arc::clone(j); } }
+        if let Some((s, j)) = &*g {
+            if *s == seq {
+                return Arc::clone(j);
+            }
+        }
         let j = Arc::new(Jacobian::build(curve, tenors, h));
         tracing::trace!(seq, n = tenors.len(), "jacobian rebuilt");
         *g = Some((seq, Arc::clone(&j)));

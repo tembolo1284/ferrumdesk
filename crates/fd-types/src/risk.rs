@@ -20,7 +20,9 @@ pub struct BucketedDv01 {
 }
 
 impl BucketedDv01 {
-    pub fn total(&self) -> f64 { self.buckets.values().sum() }
+    pub fn total(&self) -> f64 {
+        self.buckets.values().sum()
+    }
 
     pub fn add_assign(&mut self, other: &Self) {
         for (t, v) in &other.buckets {
@@ -29,7 +31,9 @@ impl BucketedDv01 {
     }
 
     pub fn scaled(&self, k: f64) -> Self {
-        Self { buckets: self.buckets.iter().map(|(t, v)| (*t, v * k)).collect() }
+        Self {
+            buckets: self.buckets.iter().map(|(t, v)| (*t, v * k)).collect(),
+        }
     }
 }
 

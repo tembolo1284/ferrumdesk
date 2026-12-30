@@ -26,7 +26,7 @@ pub fn save_book(path: impl AsRef<Path>, book: &Book, marks: &Marks) -> std::io:
     };
     let tmp = path.as_ref().with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(&f)?)?;
-    std::fs::rename(tmp, path)   // atomic on the same filesystem
+    std::fs::rename(tmp, path) // atomic on the same filesystem
 }
 
 pub fn load_book(path: impl AsRef<Path>) -> std::io::Result<(Book, Marks)> {
@@ -37,9 +37,14 @@ pub fn load_book(path: impl AsRef<Path>) -> std::io::Result<(Book, Marks)> {
             // v1 files carried per-unit SOD marks and realized_pnl; neither maps onto
             // the cash ledger, so rebuild positions from the trade log and start marks fresh.
             #[derive(Deserialize)]
-            struct Legacy { trades: Vec<Trade> }
+            struct Legacy {
+                trades: Vec<Trade>,
+            }
             let l: Legacy = serde_json::from_slice(&bytes)?;
-            tracing::warn!("book file is v1: rebuilt from {} trades with zero cash; SOD marks reset", l.trades.len());
+            tracing::warn!(
+                "book file is v1: rebuilt from {} trades with zero cash; SOD marks reset",
+                l.trades.len()
+            );
             Ok((Book::from_trades(l.trades), Marks::default()))
         }
     }

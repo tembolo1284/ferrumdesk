@@ -31,7 +31,9 @@ pub trait RiskSource: Send + Sync {
     fn state(&self) -> &EngineState;
 
     /// One consistent read per UI frame.
-    fn frame(&self) -> StateSnapshot { self.state().frame() }
+    fn frame(&self) -> StateSnapshot {
+        self.state().frame()
+    }
 
     fn book_trade(&self, t: Trade) -> Result<(), EngineError>;
 

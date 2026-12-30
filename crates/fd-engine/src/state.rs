@@ -55,12 +55,20 @@ pub struct StateSnapshot {
 
 impl EngineState {
     pub fn new(book: Book, marks: Marks) -> Self {
-        let inner = Inner { book, marks, ..Default::default() };
+        let inner = Inner {
+            book,
+            marks,
+            ..Default::default()
+        };
         Self(Arc::new(RwLock::new(inner)))
     }
 
-    pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, Inner> { self.0.read() }
-    pub fn write(&self) -> parking_lot::RwLockWriteGuard<'_, Inner> { self.0.write() }
+    pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, Inner> {
+        self.0.read()
+    }
+    pub fn write(&self) -> parking_lot::RwLockWriteGuard<'_, Inner> {
+        self.0.write()
+    }
 
     /// One cheap-ish clone per frame. Called from the UI thread.
     pub fn frame(&self) -> StateSnapshot {
@@ -78,7 +86,13 @@ impl EngineState {
 
     pub fn log(&self, level: tracing::Level, msg: impl Into<String>) {
         let mut g = self.0.write();
-        if g.log.len() >= 500 { g.log.pop_front(); }
-        g.log.push_back(LogLine { ts: chrono::Utc::now(), level, msg: msg.into() });
+        if g.log.len() >= 500 {
+            g.log.pop_front();
+        }
+        g.log.push_back(LogLine {
+            ts: chrono::Utc::now(),
+            level,
+            msg: msg.into(),
+        });
     }
 }

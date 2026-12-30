@@ -15,17 +15,28 @@ pub fn conversion_factor(b: &TreasuryBond, delivery: chrono::NaiveDate) -> f64 {
 /// CTD = min(price − fut×CF) over quoted deliverables; falls back to the first.
 pub fn value(f: &BondFuture, ctx: &PriceCtx) -> Result<Valuation, RiskError> {
     let qid = quote_keys::mark(ctx.id);
-    let q = ctx.snap.quotes.get(&qid).ok_or_else(|| RiskError::MissingQuote(qid.to_string()))?;
+    let q = ctx
+        .snap
+        .quotes
+        .get(&qid)
+        .ok_or_else(|| RiskError::MissingQuote(qid.to_string()))?;
     if q.kind != QuoteKind::FuturesPrice {
-        return Err(RiskError::Pricer(format!("future {} quoted as {:?}", ctx.id, q.kind)));
+        return Err(RiskError::Pricer(format!(
+            "future {} quoted as {:?}",
+            ctx.id, q.kind
+        )));
     }
     let fut = q.mid;
     let settle = ctx.snap.valuation_date + chrono::Duration::days(1);
 
     let mut best: Option<(f64, f64)> = None; // (basis, dv01/CF)
     for did in &f.deliverables {
-        let Some(def) = ctx.universe.get(did) else { continue };
-        let Instrument::TreasuryBond(b) = &def.instrument else { continue };
+        let Some(def) = ctx.universe.get(did) else {
+            continue;
+        };
+        let Instrument::TreasuryBond(b) = &def.instrument else {
+            continue;
+        };
         let cf = conversion_factor(b, f.last_delivery);
         let mq = quote_keys::mark(did);
         let y = match ctx.snap.quotes.get(&mq) {
@@ -38,7 +49,9 @@ pub fn value(f: &BondFuture, ctx: &PriceCtx) -> Result<Valuation, RiskError> {
         let (up, _) = price_from_yield(b, settle, y + 1e-4);
         let (dn, _) = price_from_yield(b, settle, y - 1e-4);
         let dv01 = (up - dn) / 2.0 / b.face;
-        if best.map_or(true, |(bb, _)| basis < bb) { best = Some((basis, dv01 / cf)); }
+        if best.map_or(true, |(bb, _)| basis < bb) {
+            best = Some((basis, dv01 / cf));
+        }
     }
     let dv01_per_unit = best.map(|b| b.1).unwrap_or(0.0);
 

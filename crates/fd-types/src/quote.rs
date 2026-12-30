@@ -5,7 +5,12 @@ use serde::{Deserialize, Serialize};
 pub type Timestamp = DateTime<Utc>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum QuoteSource { Replay, Sim, Ws, Manual }
+pub enum QuoteSource {
+    Replay,
+    Sim,
+    Ws,
+    Manual,
+}
 
 /// What the number means — the curve builder and pricers branch on this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,12 +42,41 @@ pub struct Quote {
 }
 
 impl Quote {
-    pub fn two_sided(id: QuoteId, kind: QuoteKind, bid: f64, ask: f64, ts: Timestamp, source: QuoteSource) -> Self {
-        Self { id, kind, bid: Some(bid), ask: Some(ask), mid: 0.5 * (bid + ask), ts, source }
+    pub fn two_sided(
+        id: QuoteId,
+        kind: QuoteKind,
+        bid: f64,
+        ask: f64,
+        ts: Timestamp,
+        source: QuoteSource,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            bid: Some(bid),
+            ask: Some(ask),
+            mid: 0.5 * (bid + ask),
+            ts,
+            source,
+        }
     }
 
-    pub fn mid_only(id: QuoteId, kind: QuoteKind, mid: f64, ts: Timestamp, source: QuoteSource) -> Self {
-        Self { id, kind, bid: None, ask: None, mid, ts, source }
+    pub fn mid_only(
+        id: QuoteId,
+        kind: QuoteKind,
+        mid: f64,
+        ts: Timestamp,
+        source: QuoteSource,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            bid: None,
+            ask: None,
+            mid,
+            ts,
+            source,
+        }
     }
 
     pub fn spread(&self) -> Option<f64> {

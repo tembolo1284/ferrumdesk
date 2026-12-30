@@ -18,7 +18,9 @@ use std::thread::JoinHandle;
 /// Returns false when the feed should exit.
 pub fn send_or_stop(tx: &Sender<Quote>, mut q: Quote, stop: &AtomicBool) -> bool {
     loop {
-        if stop.load(Ordering::Relaxed) { return false; }
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
         match tx.send_timeout(q, std::time::Duration::from_millis(50)) {
             Ok(()) => return true,
             Err(crossbeam_channel::SendTimeoutError::Timeout(back)) => q = back,
@@ -31,7 +33,11 @@ pub fn send_or_stop(tx: &Sender<Quote>, mut q: Quote, stop: &AtomicBool) -> bool
 /// until `stop` is set. Keeps feeds swappable from config without the engine caring.
 pub trait Feed: Send {
     fn name(&self) -> &str;
-    fn start(self: Box<Self>, tx: Sender<Quote>, stop: Arc<AtomicBool>) -> Result<JoinHandle<()>, MarketError>;
+    fn start(
+        self: Box<Self>,
+        tx: Sender<Quote>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<JoinHandle<()>, MarketError>;
 }
 
 /// Running feed: channel + stop flag + thread handle.
@@ -48,15 +54,24 @@ impl FeedHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let name = feed.name().to_owned();
         let join = feed.start(tx, Arc::clone(&stop))?;
-        Ok(Self { name, rx, stop, join: Some(join) })
+        Ok(Self {
+            name,
+            rx,
+            stop,
+            join: Some(join),
+        })
     }
 
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(j) = self.join.take() { let _ = j.join(); }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
     }
 }
 
 impl Drop for FeedHandle {
-    fn drop(&mut self) { self.stop(); }
+    fn drop(&mut self) {
+        self.stop();
+    }
 }

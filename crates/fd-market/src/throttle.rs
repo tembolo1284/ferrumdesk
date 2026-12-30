@@ -12,7 +12,10 @@ pub struct ThrottleConfig {
 
 impl Default for ThrottleConfig {
     fn default() -> Self {
-        Self { min_interval: Duration::from_millis(250), max_quote_age: chrono::Duration::seconds(30) }
+        Self {
+            min_interval: Duration::from_millis(250),
+            max_quote_age: chrono::Duration::seconds(30),
+        }
     }
 }
 
@@ -28,7 +31,12 @@ pub struct Throttle {
 
 impl Throttle {
     pub fn new(cfg: ThrottleConfig) -> Self {
-        Self { cfg, book: QuoteBook::default(), dirty: Vec::new(), last_emit: None }
+        Self {
+            cfg,
+            book: QuoteBook::default(),
+            dirty: Vec::new(),
+            last_emit: None,
+        }
     }
 
     /// Returns true if the quote was accepted (fresh and changed).
@@ -39,7 +47,9 @@ impl Throttle {
         }
         let id = q.id.clone();
         if self.book.upsert(q) {
-            if !self.dirty.contains(&id) { self.dirty.push(id); }
+            if !self.dirty.contains(&id) {
+                self.dirty.push(id);
+            }
             true
         } else {
             false
@@ -48,11 +58,15 @@ impl Throttle {
 
     pub fn ready(&self) -> bool {
         !self.dirty.is_empty()
-            && self.last_emit.map_or(true, |t| t.elapsed() >= self.cfg.min_interval)
+            && self
+                .last_emit
+                .map_or(true, |t| t.elapsed() >= self.cfg.min_interval)
     }
 
     /// Force-emit on first call even if nothing moved (initial snapshot).
-    pub fn never_emitted(&self) -> bool { self.last_emit.is_none() }
+    pub fn never_emitted(&self) -> bool {
+        self.last_emit.is_none()
+    }
 
     /// Take the current book + dirty set; resets dirty and the timer.
     pub fn drain(&mut self) -> (QuoteBook, Vec<QuoteId>) {
@@ -60,5 +74,7 @@ impl Throttle {
         (self.book.clone(), std::mem::take(&mut self.dirty))
     }
 
-    pub fn book(&self) -> &QuoteBook { &self.book }
+    pub fn book(&self) -> &QuoteBook {
+        &self.book
+    }
 }

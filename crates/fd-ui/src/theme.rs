@@ -16,13 +16,24 @@ pub fn apply(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(6.0, 3.0);
     use egui::{FontFamily, FontId, TextStyle};
-    style.text_styles.insert(TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace));
-    style.text_styles.insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(12.5, FontFamily::Monospace),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
     ctx.set_style(style);
 }
 
 pub fn pnl_color(x: f64) -> Color32 {
-    if x > 0.0 { UP } else if x < 0.0 { DOWN } else { MUTED }
+    if x > 0.0 {
+        UP
+    } else if x < 0.0 {
+        DOWN
+    } else {
+        MUTED
+    }
 }
 
 /// Fixed-width number formatting for grids.
@@ -31,11 +42,21 @@ pub fn money(x: f64) -> String {
     let s = format!("{:.0}", x.abs());
     let mut out = String::with_capacity(s.len() + 4);
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 { out.push(','); }
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
         out.push(c);
     }
-    if neg { format!("-{out}") } else { out }
+    if neg {
+        format!("-{out}")
+    } else {
+        out
+    }
 }
 
-pub fn pct(x: f64) -> String { format!("{:.4}%", x * 100.0) }
-pub fn bp(x: f64) -> String { format!("{:.2}", x * 1e4) }
+pub fn pct(x: f64) -> String {
+    format!("{:.4}%", x * 100.0)
+}
+pub fn bp(x: f64) -> String {
+    format!("{:.2}", x * 1e4)
+}

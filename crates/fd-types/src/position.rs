@@ -2,11 +2,17 @@ use crate::{InstrumentId, PositionId, Timestamp, TradeId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Side { Buy, Sell }
+pub enum Side {
+    Buy,
+    Sell,
+}
 
 impl Side {
     pub fn sign(&self) -> f64 {
-        match self { Side::Buy => 1.0, Side::Sell => -1.0 }
+        match self {
+            Side::Buy => 1.0,
+            Side::Sell => -1.0,
+        }
     }
 }
 
@@ -31,7 +37,9 @@ pub struct Trade {
 }
 
 impl Trade {
-    pub fn signed_quantity(&self) -> f64 { self.side.sign() * self.quantity }
+    pub fn signed_quantity(&self) -> f64 {
+        self.side.sign() * self.quantity
+    }
 }
 
 /// Net position in one instrument. `avg_price` is weighted on the open side
@@ -67,8 +75,12 @@ impl Position {
         }
     }
 
-    pub fn is_flat(&self) -> bool { self.net_quantity.abs() < 1e-9 }
-    pub fn is_long(&self) -> bool { self.net_quantity > 0.0 }
+    pub fn is_flat(&self) -> bool {
+        self.net_quantity.abs() < 1e-9
+    }
+    pub fn is_long(&self) -> bool {
+        self.net_quantity > 0.0
+    }
 
     /// Apply a fill: quantity, display average price, and the cash ledger.
     /// No P&L is computed here.
@@ -104,8 +116,17 @@ mod tests {
     use super::*;
 
     fn t(side: Side, qty: f64, px: f64, cash: f64) -> Trade {
-        Trade { id: TradeId::new(), instrument: "X".into(), side, quantity: qty, price: px, cash,
-                ts: chrono::Utc::now(), trader: "t".into(), book: "B".into() }
+        Trade {
+            id: TradeId::new(),
+            instrument: "X".into(),
+            side,
+            quantity: qty,
+            price: px,
+            cash,
+            ts: chrono::Utc::now(),
+            trader: "t".into(),
+            book: "B".into(),
+        }
     }
 
     #[test]
@@ -122,6 +143,9 @@ mod tests {
         assert!((p.cash + 1490.0).abs() < 1e-12);
         p.apply(&t(Side::Sell, 25.0, 103.0, 2575.0));
         assert_eq!(p.net_quantity, -10.0);
-        assert!((p.avg_price - 103.0).abs() < 1e-12, "flip opens at trade px");
+        assert!(
+            (p.avg_price - 103.0).abs() < 1e-12,
+            "flip opens at trade px"
+        );
     }
 }

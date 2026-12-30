@@ -33,7 +33,10 @@ impl Aggregate {
     /// Ladder as (tenor, dv01) with zeros filled for `all_tenors` so the UI
     /// gets fixed columns.
     pub fn ladder(&self, all_tenors: &[Tenor]) -> Vec<(Tenor, f64)> {
-        all_tenors.iter().map(|t| (*t, *self.bucketed.buckets.get(t).unwrap_or(&0.0))).collect()
+        all_tenors
+            .iter()
+            .map(|t| (*t, *self.bucketed.buckets.get(t).unwrap_or(&0.0)))
+            .collect()
     }
 }
 

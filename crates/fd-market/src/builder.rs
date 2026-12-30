@@ -9,16 +9,20 @@ use std::sync::Arc;
 /// Which quotes make up a curve. From `config/instruments.toml`.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CurveSpec {
-    pub name: String,                  // "SOFR"
-    pub nodes: Vec<(Tenor, QuoteId)>,  // (2Y, "SOFR-OIS-2Y") ...
+    pub name: String,                 // "SOFR"
+    pub nodes: Vec<(Tenor, QuoteId)>, // (2Y, "SOFR-OIS-2Y") ...
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bootstrapper { Simple, #[cfg(feature = "fq")] Ferrumquant }
+pub enum Bootstrapper {
+    Simple,
+    #[cfg(feature = "fq")]
+    Ferrumquant,
+}
 
 /// Turns a drained QuoteBook into an immutable snapshot with curves built.
 pub struct SnapshotBuilder {
-    valuation_date: NaiveDate,   // fixed per session
+    valuation_date: NaiveDate, // fixed per session
     specs: Vec<CurveSpec>,
     bootstrapper: Bootstrapper,
     seq: u64,
@@ -26,13 +30,26 @@ pub struct SnapshotBuilder {
 }
 
 impl SnapshotBuilder {
-    pub fn new(valuation_date: NaiveDate, specs: Vec<CurveSpec>, bootstrapper: Bootstrapper) -> Self {
-        Self { valuation_date, specs, bootstrapper, seq: 0, last_curves: HashMap::new() }
+    pub fn new(
+        valuation_date: NaiveDate,
+        specs: Vec<CurveSpec>,
+        bootstrapper: Bootstrapper,
+    ) -> Self {
+        Self {
+            valuation_date,
+            specs,
+            bootstrapper,
+            seq: 0,
+            last_curves: HashMap::new(),
+        }
     }
 
-    pub fn build(&mut self, book: QuoteBook, dirty: Vec<QuoteId>, ts: Timestamp)
-        -> Result<Arc<MarketSnapshot>, MarketError>
-    {
+    pub fn build(
+        &mut self,
+        book: QuoteBook,
+        dirty: Vec<QuoteId>,
+        ts: Timestamp,
+    ) -> Result<Arc<MarketSnapshot>, MarketError> {
         self.seq += 1;
         let mut curves = HashMap::with_capacity(self.specs.len());
 
@@ -46,15 +63,22 @@ impl SnapshotBuilder {
             }
             let mut inputs = Vec::with_capacity(spec.nodes.len());
             for (tenor, qid) in &spec.nodes {
-                let mid = book.mid(qid).ok_or_else(|| MarketError::MissingNode(qid.to_string()))?;
+                let mid = book
+                    .mid(qid)
+                    .ok_or_else(|| MarketError::MissingNode(qid.to_string()))?;
                 inputs.push((*tenor, mid));
             }
             inputs.sort_by_key(|(t, _)| *t);
 
             let curve: Arc<dyn DiscountCurve> = match self.bootstrapper {
-                Bootstrapper::Simple => Arc::new(SimpleOisCurve::bootstrap(self.valuation_date, &inputs)),
+                Bootstrapper::Simple => {
+                    Arc::new(SimpleOisCurve::bootstrap(self.valuation_date, &inputs))
+                }
                 #[cfg(feature = "fq")]
-                Bootstrapper::Ferrumquant => Arc::new(crate::curve::fq::FqOisCurve::bootstrap(self.valuation_date, &inputs)?),
+                Bootstrapper::Ferrumquant => Arc::new(crate::curve::fq::FqOisCurve::bootstrap(
+                    self.valuation_date,
+                    &inputs,
+                )?),
             };
             tracing::trace!(curve = %spec.name, seq = self.seq, "rebuilt");
             curves.insert(spec.name.clone(), curve);

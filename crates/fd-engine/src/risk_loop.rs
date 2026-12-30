@@ -28,14 +28,24 @@ pub fn run(
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 // Version reconciliation: never depend on having seen every bus event.
                 let g = state.read();
-                if g.snapshot.as_ref().is_some_and(|s| s.seq > g.risk_seq) { dirty = true; }
+                if g.snapshot.as_ref().is_some_and(|s| s.seq > g.risk_seq) {
+                    dirty = true;
+                }
             }
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
         }
         // drain anything queued so we reprice once against the latest snapshot
         while let Ok(ev) = sub.try_recv() {
-            if matches!(ev, Event::Market(MarketEvent::SnapshotReady { .. }) | Event::Position(PositionEvent::PositionChanged(_))) { dirty = true; }
-            if matches!(ev, Event::Shutdown) { return; }
+            if matches!(
+                ev,
+                Event::Market(MarketEvent::SnapshotReady { .. })
+                    | Event::Position(PositionEvent::PositionChanged(_))
+            ) {
+                dirty = true;
+            }
+            if matches!(ev, Event::Shutdown) {
+                return;
+            }
         }
         if dirty {
             dirty = false;
@@ -49,12 +59,21 @@ fn reprice(state: &EngineState, bus: &Bus, pricer: &dyn Pricer) {
     let (snap, positions): (Arc<MarketSnapshot>, Vec<_>) = {
         let g = state.read();
         let Some(s) = g.snapshot.clone() else { return };
-        (s, g.book.open_positions().map(|p| (p.id, p.instrument.clone())).collect())
+        (
+            s,
+            g.book
+                .open_positions()
+                .map(|p| (p.id, p.instrument.clone()))
+                .collect(),
+        )
     };
 
     let results: Vec<PositionRisk> = positions
         .par_iter()
-        .map(|(pid, inst)| PositionRisk { position: *pid, result: pricer.price(inst, &snap) })
+        .map(|(pid, inst)| PositionRisk {
+            position: *pid,
+            result: pricer.price(inst, &snap),
+        })
         .collect();
 
     let elapsed_us = t0.elapsed().as_micros() as u64;
@@ -65,9 +84,12 @@ fn reprice(state: &EngineState, bus: &Bus, pricer: &dyn Pricer) {
         g.risk.clear();
         for r in &results {
             if let Ok(ok) = &r.result {
-                if let Some(p) = g.book.position(&r.position) { g.marks.capture_existing(p, ok.pv); }
+                if let Some(p) = g.book.position(&r.position) {
+                    g.marks.capture_existing(p, ok.pv);
+                }
             }
-            g.risk.insert(r.position, r.result.clone().map_err(|e| e.to_string()));
+            g.risk
+                .insert(r.position, r.result.clone().map_err(|e| e.to_string()));
         }
         g.risk_seq = snap.seq;
         g.version = snap.seq;
@@ -76,5 +98,9 @@ fn reprice(state: &EngineState, bus: &Bus, pricer: &dyn Pricer) {
         g.stats.positions_priced = n;
     }
     tracing::debug!(seq = snap.seq, n, elapsed_us, "book repriced");
-    bus.publish(RiskEvent::BookRepriced { seq: snap.seq, results: Arc::new(results), elapsed_us });
+    bus.publish(RiskEvent::BookRepriced {
+        seq: snap.seq,
+        results: Arc::new(results),
+        elapsed_us,
+    });
 }

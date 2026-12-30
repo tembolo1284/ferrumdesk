@@ -35,31 +35,73 @@ mod tests {
     use fd_types::*;
 
     fn trade(side: Side, qty: f64, px: f64) -> Trade {
-        Trade { id: TradeId::new(), instrument: "X".into(), side, quantity: qty, price: px, cash: 0.0,
-                ts: chrono::Utc::now(), trader: "t".into(), book: "B".into() }
+        Trade {
+            id: TradeId::new(),
+            instrument: "X".into(),
+            side,
+            quantity: qty,
+            price: px,
+            cash: 0.0,
+            ts: chrono::Utc::now(),
+            trader: "t".into(),
+            book: "B".into(),
+        }
     }
 
     #[test]
     fn bond_cash_is_dirty_proceeds_per_100() {
-        let b = TreasuryBond { coupon: 0.04, issue_date: NaiveDate::from_ymd_opt(2026, 8, 15).unwrap(),
-            maturity: NaiveDate::from_ymd_opt(2036, 8, 15).unwrap(), frequency: Frequency::SemiAnnual,
-            day_count: DayCount::ActAct, face: 100.0 };
+        let b = TreasuryBond {
+            coupon: 0.04,
+            issue_date: NaiveDate::from_ymd_opt(2026, 8, 15).unwrap(),
+            maturity: NaiveDate::from_ymd_opt(2036, 8, 15).unwrap(),
+            frequency: Frequency::SemiAnnual,
+            day_count: DayCount::ActAct,
+            face: 100.0,
+        };
         let settle = NaiveDate::from_ymd_opt(2026, 8, 15).unwrap(); // issue date: no accrued
-        let c = trade_cash(&Instrument::TreasuryBond(b.clone()), &trade(Side::Buy, 1_000_000.0, 99.0), settle);
+        let c = trade_cash(
+            &Instrument::TreasuryBond(b.clone()),
+            &trade(Side::Buy, 1_000_000.0, 99.0),
+            settle,
+        );
         assert!((c + 990_000.0).abs() < 1e-6, "{c}");
         let settle2 = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap(); // ~3 months accrued ≈ 1.0 per 100
-        let c2 = trade_cash(&Instrument::TreasuryBond(b), &trade(Side::Sell, 1_000_000.0, 99.0), settle2);
+        let c2 = trade_cash(
+            &Instrument::TreasuryBond(b),
+            &trade(Side::Sell, 1_000_000.0, 99.0),
+            settle2,
+        );
         assert!(c2 > 990_000.0 && c2 < 1_001_000.0, "{c2}");
     }
 
     #[test]
     fn swap_has_no_inception_cash_and_swaption_pays_premium() {
         let r = NaiveDate::from_ymd_opt(2026, 10, 16).unwrap();
-        let s = OvernightSwap { index: "SOFR".into(), effective: r, maturity: r, fixed_rate: 0.04,
-            fixed_leg: PayReceive::Receive, fixed_frequency: Frequency::Annual, fixed_day_count: DayCount::Act360,
-            float_day_count: DayCount::Act360, payment_lag_days: 2 };
-        assert_eq!(trade_cash(&Instrument::OvernightSwap(s.clone()), &trade(Side::Buy, 1e7, 0.04), r), 0.0);
-        let o = Swaption { expiry: r, underlying: s, strike: 0.04, cash_settled: true };
+        let s = OvernightSwap {
+            index: "SOFR".into(),
+            effective: r,
+            maturity: r,
+            fixed_rate: 0.04,
+            fixed_leg: PayReceive::Receive,
+            fixed_frequency: Frequency::Annual,
+            fixed_day_count: DayCount::Act360,
+            float_day_count: DayCount::Act360,
+            payment_lag_days: 2,
+        };
+        assert_eq!(
+            trade_cash(
+                &Instrument::OvernightSwap(s.clone()),
+                &trade(Side::Buy, 1e7, 0.04),
+                r
+            ),
+            0.0
+        );
+        let o = Swaption {
+            expiry: r,
+            underlying: s,
+            strike: 0.04,
+            cash_settled: true,
+        };
         let c = trade_cash(&Instrument::Swaption(o), &trade(Side::Buy, 1e7, 0.0025), r);
         assert!((c + 25_000.0).abs() < 1e-6);
     }

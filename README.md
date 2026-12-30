@@ -153,8 +153,9 @@ prints the same data as text. Add `--counts-only` to leave out every amount.
 
     cargo test --workspace
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo fmt -p fd-ledger -- --check
+    scripts/fmt.sh --check
     scripts/desk-live-test.sh
 
-The older crates are not rustfmt-formatted yet. Do not run `cargo fmt --all`
-here: it also reformats the path dependencies in riskrt and ferrumquant.
+Every crate here is rustfmt-formatted. `scripts/fmt.sh` formats them, and
+with `--check` it only reports. Do not run `cargo fmt --all` here: it also
+reformats the path dependencies in riskrt and ferrumquant.
