@@ -17,7 +17,7 @@ use egui::{Color32, RichText};
 use egui_extras::{Column, TableBody, TableBuilder, TableRow};
 use fd_ledger::{
     Amount, ExposureState, FillRow, Freshness, GrossState, HistoryCoverage, LedgerFrame, MarkRow,
-    Section, SourceReport, SourceState, VenueFillRow,
+    Section, SourceReport, SourceState, ValueRow, ValueState, VenueFillRow,
 };
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -585,6 +585,50 @@ pub fn marks(ui: &mut egui::Ui, view: &LedgerView<'_>) {
     });
 }
 
+/// What riskrt says the covered holdings and the cash are worth, in
+/// words. Every amount is riskrt's own and none is added up here.
+fn worth(ui: &mut egui::Ui, view: &LedgerView<'_>, line: &ValueRow) {
+    match &line.state {
+        ValueState::Unknown(reason) => {
+            ui.colored_label(DOWN, format!("No worth is stated: {reason}."));
+        }
+        ValueState::Measured {
+            holdings,
+            holdings_total,
+            cash: cash_usd,
+            net,
+            unvalued_wallets,
+        } => {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Worth at the bid: {} USD", cash(*net).text)).strong(),
+                );
+                let (age, color) = view.evidence_age(line.as_of);
+                ui.colored_label(color, format!("{}, {age}", view.source_label(line.source)));
+            });
+            let named: Vec<String> = holdings
+                .iter()
+                .map(|(product, value)| format!("{product} {}", cash(*value).text))
+                .collect();
+            let left_out = match unvalued_wallets {
+                0 => String::new(),
+                1 => " 1 wallet outside is in no amount.".to_owned(),
+                count => format!(" {count} wallets outside are in no amount."),
+            };
+            ui.colored_label(
+                MUTED,
+                format!(
+                    "Holdings {} USD ({}), cash {} USD. riskrt prices the worth at the bid \
+                     and rounds down, so it is below the exposure.{left_out}",
+                    cash(*holdings_total).text,
+                    named.join(", "),
+                    cash(*cash_usd).text
+                ),
+            );
+        }
+    }
+}
+
 /// riskrt's exposure summary. Every number is riskrt's own. The desk only
 /// lays it out, and says in words what a line means.
 pub fn risk(ui: &mut egui::Ui, view: &LedgerView<'_>) {
@@ -645,6 +689,9 @@ pub fn risk(ui: &mut egui::Ui, view: &LedgerView<'_>) {
             }
             GrossState::Measured { .. } => {}
         }
+    }
+    for line in &frame.exposure_value {
+        worth(ui, view, line);
     }
     if !frame.exposure_outside.is_empty() {
         let named: Vec<String> = frame

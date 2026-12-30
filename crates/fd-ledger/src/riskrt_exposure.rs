@@ -10,7 +10,7 @@
 
 use crate::model::{
     Environment, ExposureMeasure, ExposureRow, ExposureState, GrossRow, GrossState, LedgerFrame,
-    Origin, OutsideRow, Scope, SourceReport, SourceState,
+    Origin, OutsideRow, Scope, SourceReport, SourceState, ValueRow, ValueState,
 };
 use crate::pauli::{is_currency, is_hash, is_label, shown, Decimal};
 use crate::Amount;
@@ -24,6 +24,8 @@ pub(crate) const SCHEMA: &str = "riskrt.desk-exposure.v1";
 const BASIS: &str = "pauli-desk-observation";
 const QUOTE: &str = "USD";
 const VALUATION: &str = "ask";
+/// How riskrt prices the portfolio value, as opposed to the exposure.
+const VALUE_AT: &str = "bid";
 const QUANTITY_SCALE: u32 = 8;
 const PRICE_SCALE: u32 = 2;
 /// The finest tick a line may state for itself, in decimals.
@@ -47,6 +49,10 @@ struct Body {
     units: Units,
     assets: Vec<AssetLine>,
     gross: GrossLine,
+    // Present only when riskrt was asked to state what the holdings and
+    // the cash are worth.
+    #[serde(default)]
+    portfolio: Option<PortfolioLine>,
     outside: Vec<Outside>,
     complete_and_idle: bool,
     accounting_posted: bool,
@@ -136,6 +142,32 @@ enum GrossLine {
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase", deny_unknown_fields)]
+enum PortfolioLine {
+    Measured {
+        valuation: String,
+        // The venue's exact cash total. riskrt's verify action checks it
+        // against `cash_usd`. The desk shows the cents riskrt stated.
+        cash: String,
+        cash_usd: String,
+        holdings: Vec<Valued>,
+        holdings_usd: String,
+        net_usd: String,
+        unvalued_wallets: u64,
+    },
+    Unknown {
+        reason: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Valued {
+    product: String,
+    value_usd: String,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Outside {
     currency: String,
@@ -163,6 +195,8 @@ pub(crate) struct Exposure {
     lines: Vec<Line>,
     gross_limit: Amount,
     gross: GrossState,
+    /// Boxed so a summary stays about as large as the other files.
+    value: Option<Box<ValueState>>,
     outside: Vec<(String, String)>,
 }
 
@@ -257,6 +291,14 @@ pub(crate) fn parse(body: Value) -> Result<Exposure, String> {
         return Err("too many wallets outside".to_owned());
     }
 
+    let value = match &body.portfolio {
+        Some(portfolio) => Some(Box::new(
+            value(portfolio, &lines, outside.len())
+                .ok_or("portfolio value does not match the product lines")?,
+        )),
+        None => None,
+    };
+
     Ok(Exposure {
         environment,
         origin,
@@ -272,15 +314,21 @@ pub(crate) fn parse(body: Value) -> Result<Exposure, String> {
         assessed_at_ms: body.assessed_at_ms,
         evidence_as_of_ms: body.evidence_as_of_ms,
         detail: format!(
-            "{} covered products: {} measured, {unknown} unknown. Gross {}. {} wallets outside",
+            "{} covered products: {} measured, {unknown} unknown. Gross {}. {}{} wallets outside",
             lines.len(),
             lines.len() - unknown,
             if whole { "measured" } else { "unknown" },
+            match value.as_deref() {
+                Some(ValueState::Measured { .. }) => "Value measured. ",
+                Some(ValueState::Unknown(_)) => "Value unknown. ",
+                None => "",
+            },
             outside.len()
         ),
         lines,
         gross_limit,
         gross,
+        value,
         outside,
     })
 }
@@ -431,6 +479,55 @@ fn gross(line: &GrossLine) -> Option<(Amount, GrossState)> {
     }
 }
 
+/// riskrt's value line. The desk adds nothing up: it requires only that
+/// the line names the covered products in order, is priced at the bid,
+/// counts the wallets outside, and states a value exactly when every
+/// product is measured.
+fn value(line: &PortfolioLine, lines: &[Line], outside: usize) -> Option<ValueState> {
+    let whole = lines.iter().all(|line| line.state.is_ok());
+    match line {
+        PortfolioLine::Measured {
+            valuation,
+            cash,
+            cash_usd,
+            holdings,
+            holdings_usd,
+            net_usd,
+            unvalued_wallets,
+        } => {
+            if !whole
+                || valuation != VALUE_AT
+                || exact(cash).is_none()
+                || holdings.len() != lines.len()
+                || usize::try_from(*unvalued_wallets) != Ok(outside)
+            {
+                return None;
+            }
+            let mut by_product = Vec::with_capacity(holdings.len());
+            for (valued, line) in holdings.iter().zip(lines) {
+                if valued.product != line.product {
+                    return None;
+                }
+                by_product.push((valued.product.clone(), money(&valued.value_usd)?));
+            }
+            Some(ValueState::Measured {
+                holdings: by_product,
+                holdings_total: money(holdings_usd)?,
+                cash: money(cash_usd)?,
+                net: money(net_usd)?,
+                unvalued_wallets: *unvalued_wallets,
+            })
+        }
+        PortfolioLine::Unknown { reason } => {
+            let reason = shown(reason, 200);
+            if reason.is_empty() {
+                return None;
+            }
+            Some(ValueState::Unknown(reason))
+        }
+    }
+}
+
 fn at(ms: u64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::from_millis(ms))
 }
@@ -480,6 +577,13 @@ pub(crate) fn apply(
         state: exposure.gross,
         as_of: at(exposure.evidence_as_of_ms),
     });
+    if let Some(state) = exposure.value {
+        frame.exposure_value.push(ValueRow {
+            source,
+            state: *state,
+            as_of: at(exposure.evidence_as_of_ms),
+        });
+    }
     frame
         .exposure_outside
         .extend(

@@ -7,7 +7,7 @@
 
 use fd_ledger::{
     Environment, ExposureState, Freshness, GrossState, LedgerFrame, LedgerSource, Origin,
-    SnapshotDir, SourceState, MARKER_FILE,
+    SnapshotDir, SourceState, ValueState, MARKER_FILE,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -89,6 +89,7 @@ fn unreadable(name: &str, edit: impl FnOnce(&mut Value)) -> String {
     let frame = read_live(name, &body);
     assert!(frame.exposure.is_empty(), "{name} shows a number");
     assert!(frame.exposure_gross.is_empty(), "{name} shows a total");
+    assert!(frame.exposure_value.is_empty(), "{name} shows a worth");
     match &frame.sources[0].state {
         SourceState::Unreadable(reason) => reason.clone(),
         other => panic!("{name}: expected an unreadable source, got {other:?}"),
@@ -171,6 +172,8 @@ fn riskrt_fixture_is_shown_as_fictional_paper_exposure() {
         other => panic!("expected a measured gross, got {other:?}"),
     }
     assert!(frame.exposure_outside.is_empty());
+    // riskrt was not asked for a value here, so the file states none.
+    assert!(frame.exposure_value.is_empty());
 
     // The summary adds no balance, position, hold, order or mark.
     assert_eq!(frame.balances.len(), 1);
@@ -395,6 +398,166 @@ fn a_line_measured_in_a_finer_tick_is_read_with_its_exact_price() {
         });
     });
     assert!(reason.contains("layout"), "{reason}");
+}
+
+/// The section riskrt adds to the fixture summary when it is asked for
+/// the portfolio value: its own output for the fixture evidence.
+fn riskrt_value() -> Value {
+    json!({
+        "status": "measured",
+        "valuation": "bid",
+        "cash": "1275.75",
+        "cash_usd": "1275.75",
+        "holdings": [
+            {"product": "BTC-USD", "value_usd": "1500.00"},
+            {"product": "ETH-USD", "value_usd": "1200.00"},
+            {"product": "SOL-USD", "value_usd": "0.00"},
+        ],
+        "holdings_usd": "2700.00",
+        "net_usd": "3975.75",
+        "unvalued_wallets": 0,
+    })
+}
+
+#[test]
+fn riskrts_value_is_read_as_riskrt_states_it() {
+    let mut body = live_body();
+    body["portfolio"] = riskrt_value();
+    let frame = read_live("value-measured", &body);
+
+    assert!(frame.problems.is_empty(), "{:?}", frame.problems);
+    assert_eq!(frame.exposure_value.len(), 1);
+    let row = &frame.exposure_value[0];
+    assert_eq!(row.as_of, Some(at(0)));
+    match &row.state {
+        ValueState::Measured {
+            holdings,
+            holdings_total,
+            cash,
+            net,
+            unvalued_wallets,
+        } => {
+            let named: Vec<(&str, String)> = holdings
+                .iter()
+                .map(|(product, value)| (product.as_str(), value.to_string()))
+                .collect();
+            assert_eq!(
+                named,
+                [
+                    ("BTC-USD", "1500.00".to_owned()),
+                    ("ETH-USD", "1200.00".to_owned()),
+                    ("SOL-USD", "0.00".to_owned()),
+                ]
+            );
+            assert_eq!(holdings_total.to_string(), "2700.00");
+            assert_eq!(cash.to_string(), "1275.75");
+            assert_eq!(net.to_string(), "3975.75");
+            assert_eq!(*unvalued_wallets, 0);
+        }
+        other => panic!("expected a measured value, got {other:?}"),
+    }
+    // The worth is a second number beside the exposure, not in place of it.
+    assert_eq!(frame.exposure.len(), 3);
+    assert_eq!(frame.exposure_gross.len(), 1);
+    assert_eq!(
+        frame.sources[0].detail.as_deref(),
+        Some(
+            "3 covered products: 3 measured, 0 unknown. Gross measured. Value measured. \
+             0 wallets outside"
+        )
+    );
+
+    // riskrt states no value when it could not measure one, and says why.
+    let mut body = live_body();
+    body["portfolio"] = json!({"status": "unknown", "reason": "cash is held in EUR, not USD"});
+    let frame = read_live("value-unknown", &body);
+    assert_eq!(
+        frame.exposure_value[0].state,
+        ValueState::Unknown("cash is held in EUR, not USD".to_owned())
+    );
+    assert_eq!(frame.exposure_gross.len(), 1);
+}
+
+#[test]
+fn a_value_that_does_not_match_its_summary_shows_no_number_at_all() {
+    let reason = |name: &str, edit: fn(&mut Value)| {
+        unreadable(name, |body| {
+            body["portfolio"] = riskrt_value();
+            edit(body);
+        })
+    };
+    let mismatch = "portfolio value does not match the product lines";
+
+    // Priced the way the exposure is, not the way a value is.
+    assert_eq!(
+        reason("value-at-ask", |body| body["portfolio"]["valuation"] =
+            json!("ask")),
+        mismatch
+    );
+    // Not one value per covered product, in the summary's order.
+    assert_eq!(
+        reason("value-missing-product", |body| {
+            body["portfolio"]["holdings"].as_array_mut().unwrap().pop();
+        }),
+        mismatch
+    );
+    assert_eq!(
+        reason("value-out-of-order", |body| {
+            body["portfolio"]["holdings"]
+                .as_array_mut()
+                .unwrap()
+                .swap(0, 1);
+        }),
+        mismatch
+    );
+    // Not the count of wallets the summary lists outside.
+    assert_eq!(
+        reason("value-wallet-count", |body| {
+            body["portfolio"]["unvalued_wallets"] = json!(2);
+        }),
+        mismatch
+    );
+    // Money that is not cents, or an amount that is not a decimal.
+    assert_eq!(
+        reason("value-not-cents", |body| body["portfolio"]["net_usd"] =
+            json!("3975.7")),
+        mismatch
+    );
+    assert_eq!(
+        reason("value-bad-cash", |body| body["portfolio"]["cash"] =
+            json!("12,75")),
+        mismatch
+    );
+    // A value beside a product riskrt could not measure.
+    assert_eq!(
+        reason("value-with-unknown-product", |body| {
+            body["assets"][2] = json!({
+                "status": "unknown",
+                "product": "SOL-USD",
+                "limit_usd": "500.00",
+                "reason": "pauli published no SOL-USD mark",
+            });
+            body["assets"][0]["concentration_bps"] = Value::Null;
+            body["assets"][1]["concentration_bps"] = Value::Null;
+            body["gross"] = json!({
+                "status": "unknown",
+                "limit_usd": "5000.00",
+                "reason": "1 of 3 covered products could not be measured",
+            });
+        }),
+        mismatch
+    );
+    // An unknown value needs a reason, and no field riskrt does not write.
+    assert_eq!(
+        reason("value-no-reason", |body| {
+            body["portfolio"] = json!({"status": "unknown", "reason": ""});
+        }),
+        mismatch
+    );
+    assert!(reason("value-extra-field", |body| {
+        body["portfolio"]["pnl_usd"] = json!("1.00");
+    })
+    .contains("unexpected exposure layout"));
 }
 
 #[test]

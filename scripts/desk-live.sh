@@ -105,6 +105,16 @@ if [ -n "$pauli_pid" ] && [ "$HISTORY" != "none" ]; then
     esac
 fi
 
+# A riskrt watcher started without --portfolio states no worth.
+riskrt_note="left alone"
+if [ -n "$riskrt_pid" ]; then
+    riskrt_line="$(pgrep -af 'desk_exposure( --)? publish ' 2>/dev/null | grep -F -- " $SNAPSHOT" | head -n 1 || true)"
+    case "$riskrt_line " in
+        *" --portfolio "*) ;;
+        *) riskrt_note="left alone. It was started without --portfolio, so the Risk tab shows no worth until it is stopped and started again" ;;
+    esac
+fi
+
 say "snapshot     $SNAPSHOT"
 say "key file     $CREDENTIALS (path only, never read here)"
 say "limits       $POLICY"
@@ -121,7 +131,7 @@ else
     say "pauli watcher   to start"
 fi
 if [ -n "$riskrt_pid" ]; then
-    say "riskrt watcher  already running (pid $riskrt_pid), left alone"
+    say "riskrt watcher  already running (pid $riskrt_pid), $riskrt_note"
 else
     say "riskrt watcher  to start"
 fi
@@ -182,7 +192,7 @@ if [ -z "$pauli_pid" ]; then
 fi
 if [ -z "$riskrt_pid" ]; then
     start "riskrt watcher" "$RISKRT" riskrt-watch.log \
-        "$EXPOSURE_BIN" publish "$SNAPSHOT" "$POLICY" --watch "$EVERY"
+        "$EXPOSURE_BIN" publish "$SNAPSHOT" "$POLICY" --portfolio --watch "$EVERY"
 fi
 
 # A watcher that refuses its setup exits at once. Say so now, not later.

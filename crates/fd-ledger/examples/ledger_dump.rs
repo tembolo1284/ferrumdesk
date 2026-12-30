@@ -8,7 +8,7 @@
 
 use fd_ledger::{
     Environment, ExposureState, Freshness, GrossState, LedgerFrame, LedgerSource, Section,
-    SnapshotDir, SourceState, DEFAULT_MAX_AGE,
+    SnapshotDir, SourceState, ValueState, DEFAULT_MAX_AGE,
 };
 use std::path::Path;
 use std::process::ExitCode;
@@ -245,6 +245,24 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
                 "  #{} gross  UNKNOWN: {reason}. Limit {}",
                 row.source, row.limit
             ),
+        }
+    }
+    for row in &frame.exposure_value {
+        match &row.state {
+            ValueState::Measured {
+                holdings_total,
+                cash,
+                net,
+                unvalued_wallets,
+                ..
+            } => println!(
+                "  #{} worth  {net} USD at the bid: holdings {holdings_total}, cash {cash}, \
+                 {unvalued_wallets} wallets not valued",
+                row.source
+            ),
+            ValueState::Unknown(reason) => {
+                println!("  #{} worth  UNKNOWN: {reason}", row.source);
+            }
         }
     }
     for row in &frame.exposure_outside {

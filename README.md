@@ -81,18 +81,28 @@ product, then the gross line. A breached limit and a product riskrt could
 not measure are stated in red. Wallets outside the summary are named. The
 desk computes none of these numbers.
 
+Started with `--portfolio`, riskrt also states what the covered holdings and
+the cash are worth. The Risk tab shows that as the worth at the bid, with the
+holdings by product and the cash. It is priced at the bid and rounded down,
+so it sits below the exposure, which is priced at the ask and rounded up.
+riskrt states it only when every covered product and the cash are measured.
+Otherwise the tab says no worth is stated, and why. It is not a P&L: there
+is no cost in it.
+
 ### One command for the live desk
 
     scripts/desk-live.sh
 
 It builds what is needed, starts pauli's watcher with marks, open orders
 and fills for BTC, ETH, SOL, ADA, XRP and LINK, starts riskrt's exposure
-watcher, and opens the LIVE window. Closing the window stops the watchers
-it started. A watcher that is already publishing into the snapshot
-directory is left alone. If it
+watcher with `--portfolio`, and opens the LIVE window. Closing the window
+stops the watchers it started. A watcher that is already publishing into
+the snapshot directory is left alone. If it
 was started without `--history`, the script says so, and orders and fills
 stay empty until that watcher is stopped and started again.
-`DESK_HISTORY=none` leaves orders and fills out.
+`DESK_HISTORY=none` leaves orders and fills out. A riskrt watcher started
+without `--portfolio` is named the same way, and the Risk tab shows no worth
+until it is restarted.
 
 `--no-desk` runs the watchers only, and `--check` says what would be started
 without starting anything. Paths, products and the interval are environment

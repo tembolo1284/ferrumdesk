@@ -1022,6 +1022,118 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The section riskrt adds to the fixture summary when it is asked for
+    /// the portfolio value: its own output for the fixture evidence.
+    fn riskrt_value() -> serde_json::Value {
+        serde_json::json!({
+            "status": "measured",
+            "valuation": "bid",
+            "cash": "1275.75",
+            "cash_usd": "1275.75",
+            "holdings": [
+                {"product": "BTC-USD", "value_usd": "1500.00"},
+                {"product": "ETH-USD", "value_usd": "1200.00"},
+                {"product": "SOL-USD", "value_usd": "0.00"},
+            ],
+            "holdings_usd": "2700.00",
+            "net_usd": "3975.75",
+            "unvalued_wallets": 0,
+        })
+    }
+
+    #[test]
+    fn riskrts_worth_is_drawn_on_the_risk_tab_with_source_and_age() {
+        let root = live_snapshot("risk-worth", Duration::from_secs(5));
+        add_live_marks(&root, Duration::from_secs(5), |_| {});
+        add_live_exposure(&root, Duration::from_secs(5), |body| {
+            body["portfolio"] = riskrt_value();
+        });
+        let (ctx, mut live) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let risk = painted(&ctx, &mut live, LedgerTab::Risk);
+        for expected in [
+            "LIVE",
+            "Worth at the bid: 3,975.75 USD",
+            "riskrt/crypto-exposure.json",
+            "Holdings 2,700.00 USD (BTC-USD 1,500.00, ETH-USD 1,200.00, SOL-USD 0.00), \
+             cash 1,275.75 USD.",
+            "so it is below the exposure.",
+            // The exposure is still there, priced at the ask.
+            "2,700.02",
+            "1,500.01",
+        ] {
+            assert!(shows(&risk, expected), "risk misses {expected}: {risk:?}");
+        }
+        for unwanted in ["PROBLEM", "STALE", "No worth is stated", "in no amount"] {
+            assert!(!shows(&risk, unwanted), "{risk:?}");
+        }
+
+        // riskrt's worth appears on the Risk tab only.
+        for tab in [LedgerTab::Balances, LedgerTab::Positions] {
+            let other = painted(&ctx, &mut live, tab);
+            assert!(!shows(&other, "3,975.75"), "{other:?}");
+            assert!(!shows(&other, "Worth"), "{other:?}");
+        }
+        live.shutdown();
+
+        // A value riskrt could not state is said to be unknown, with its
+        // reason, and wallets left out of a stated one are counted.
+        add_live_exposure(&root, Duration::from_secs(5), |body| {
+            body["portfolio"] = serde_json::json!({
+                "status": "unknown",
+                "reason": "cash is held in EUR, not USD",
+            });
+        });
+        let (ctx, mut unknown) =
+            app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+        let risk = painted(&ctx, &mut unknown, LedgerTab::Risk);
+        assert!(
+            shows(&risk, "No worth is stated: cash is held in EUR, not USD."),
+            "{risk:?}"
+        );
+        assert!(!shows(&risk, "Worth at the bid"), "{risk:?}");
+        assert!(shows(&risk, "2,700.02"));
+        unknown.shutdown();
+
+        add_live_exposure(&root, Duration::from_secs(5), |body| {
+            body["portfolio"] = riskrt_value();
+            body["portfolio"]["unvalued_wallets"] = 2.into();
+            body["outside"] = serde_json::json!([
+                {"currency": "DOGE", "reason": "not modelled by riskrt"},
+                {"currency": "USDC", "reason": "not modelled by riskrt"},
+            ]);
+        });
+        let (ctx, mut outside) =
+            app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+        let risk = painted(&ctx, &mut outside, LedgerTab::Risk);
+        assert!(
+            shows(&risk, "2 wallets outside are in no amount."),
+            "{risk:?}"
+        );
+        outside.shutdown();
+
+        // An old summary's worth is marked stale like its rows.
+        add_live_exposure(&root, Duration::from_secs(600), |body| {
+            body["portfolio"] = riskrt_value();
+        });
+        let (ctx, mut old) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+        let risk = painted(&ctx, &mut old, LedgerTab::Risk);
+        let worth = risk
+            .iter()
+            .find(|text| text.contains("riskrt/crypto-exposure.json,"))
+            .unwrap_or_else(|| panic!("no source beside the worth: {risk:?}"));
+        assert!(worth.contains("STALE"), "{worth}");
+        old.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+
+        // A summary that carries no value draws no worth line.
+        let (ctx, mut paper) = app(observation_fixture(), Environment::Paper);
+        let risk = painted(&ctx, &mut paper, LedgerTab::Risk);
+        assert!(shows(&risk, "2,700.02"));
+        assert!(!shows(&risk, "Worth"), "{risk:?}");
+        paper.shutdown();
+    }
+
     /// Add pauli's order and fill history, read `age` ago, to a live
     /// snapshot. The rows are the fixture's fictional ones, moved so they
     /// are as old at that read as they are in the fixture. The trade time

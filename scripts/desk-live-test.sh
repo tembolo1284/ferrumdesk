@@ -78,7 +78,7 @@ bash "$script" >"$work/run.out" 2>&1 || fail "the run failed: $(cat "$work/run.o
 pauli_args="desk_observation live $work/key.env $DESK_LIVE_SNAPSHOT --watch 15 --marks $six"
 grep -qx "$pauli_args --history $six" "$logs/pauli-watch.log" \
     || fail "pauli watcher arguments: $(cat "$logs/pauli-watch.log")"
-grep -qx "desk_exposure publish $DESK_LIVE_SNAPSHOT $work/policy.json --watch 15" "$logs/riskrt-watch.log" \
+grep -qx "desk_exposure publish $DESK_LIVE_SNAPSHOT $work/policy.json --portfolio --watch 15" "$logs/riskrt-watch.log" \
     || fail "riskrt watcher arguments: $(cat "$logs/riskrt-watch.log")"
 grep -q 'stopped the watchers started here' "$work/run.out" || fail "the run did not report stopping its watchers"
 if watchers; then fail "watchers were left running after the window closed"; fi
@@ -96,6 +96,7 @@ before="$(pgrep -f "$work/bin/desk_" | sort | tr '\n' ' ')"
 out="$(bash "$script" --check)"
 [ "$(grep -c 'already running' <<<"$out")" = "2" ] || fail "running watchers were not recognised: $out"
 if grep -q 'without --history' <<<"$out"; then fail "a watcher with history was reported as lacking it: $out"; fi
+if grep -q 'without --portfolio' <<<"$out"; then fail "a watcher that states the worth was reported as lacking it: $out"; fi
 rm -f "$work/window-args"
 bash "$script" >"$work/second.out" 2>&1 || fail "the second run failed: $(cat "$work/second.out")"
 [ -f "$work/window-args" ] || fail "the second run did not open the window"
@@ -128,5 +129,21 @@ kill "$keeper"
 wait "$keeper" 2>/dev/null || true
 if watchers; then fail "the run without history left watchers running"; fi
 pass "history follows DESK_HISTORY and a watcher without it is named"
+
+# 6. A riskrt watcher that was started before the worth existed is left
+#    alone and named, and the pauli watcher is still started beside it.
+"$work/bin/desk_exposure" publish "$DESK_LIVE_SNAPSHOT" "$work/policy.json" --watch 15 >/dev/null 2>&1 &
+old=$!
+for _ in $(seq 1 50); do
+    pgrep -f "$work/bin/desk_exposure" >/dev/null 2>&1 && break
+    sleep 0.2
+done
+out="$(bash "$script" --check)"
+grep -q 'riskrt watcher  already running.*started without --portfolio' <<<"$out" || fail "a watcher without the worth was not named: $out"
+grep -q 'pauli watcher   to start' <<<"$out" || fail "the pauli watcher was not planned beside it: $out"
+kill "$old"
+wait "$old" 2>/dev/null || true
+if watchers; then fail "the old riskrt watcher was left running"; fi
+pass "a riskrt watcher without --portfolio is left alone and named"
 
 echo "desk-live tests passed"

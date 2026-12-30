@@ -27,7 +27,7 @@ pub use model::{
     Alert, BalanceRow, Environment, ExposureMeasure, ExposureRow, ExposureState, FillRow,
     Freshness, GrossRow, GrossState, HistoryCoverage, HoldRow, LedgerFrame, MarkRow,
     MissingHistory, MissingMark, OrderRow, Origin, OutsideRow, PositionRow, ProductAmount, Scope,
-    Section, SourceReport, SourceState, VenueFillRow, VenueOrderRow,
+    Section, SourceReport, SourceState, ValueRow, ValueState, VenueFillRow, VenueOrderRow,
 };
 pub use snapshot::{SnapshotDir, MARKER_FILE, MARKER_PREFIX};
 pub use source::LedgerSource;

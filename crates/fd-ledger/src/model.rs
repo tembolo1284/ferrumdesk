@@ -468,6 +468,32 @@ pub enum GrossState {
     Unknown(String),
 }
 
+/// What riskrt says the covered holdings and the cash are worth. riskrt
+/// states it only when asked, so a summary may carry none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueRow {
+    pub source: usize,
+    pub state: ValueState,
+    /// The oldest evidence the summary rests on.
+    pub as_of: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueState {
+    /// Priced at the bid and rounded down to cents by riskrt.
+    Measured {
+        /// Each covered product, in riskrt's order.
+        holdings: Vec<(String, Amount)>,
+        holdings_total: Amount,
+        cash: Amount,
+        net: Amount,
+        /// Wallets outside the limits. No amount here includes them.
+        unvalued_wallets: u64,
+    },
+    /// A covered product or the cash is unknown, so riskrt states no value.
+    Unknown(String),
+}
+
 /// A wallet that no number in the exposure summary covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutsideRow {
@@ -514,6 +540,8 @@ pub struct LedgerFrame {
     pub missing_marks: Vec<MissingMark>,
     pub exposure: Vec<ExposureRow>,
     pub exposure_gross: Vec<GrossRow>,
+    /// Empty when riskrt was not asked to state a value.
+    pub exposure_value: Vec<ValueRow>,
     pub exposure_outside: Vec<OutsideRow>,
     /// Orders the venue still lists as open, from pauli's history read.
     /// Kept apart from `orders`, which riskrt's paper journals record.
@@ -542,6 +570,7 @@ impl LedgerFrame {
             missing_marks: Vec::new(),
             exposure: Vec::new(),
             exposure_gross: Vec::new(),
+            exposure_value: Vec::new(),
             exposure_outside: Vec::new(),
             venue_orders: Vec::new(),
             venue_fills: Vec::new(),
