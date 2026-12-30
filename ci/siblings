@@ -1,0 +1,9 @@
+# The repositories ferrumdesk is built and checked against, and the revision
+# of each that CI uses. One per line: name, URL, full commit hash.
+#
+# A change here that needs a newer ferrumquant, riskrt or pauli moves the
+# hash in the same commit. Your own checkouts beside this one are never read
+# from this file and never touched by it.
+ferrumquant https://github.com/tembolo1284/ferrumquant.git 054669e7bd848ad3bc5391c6517292f8edc1c68c
+riskrt https://github.com/tembolo1284/riskrt.git 2b6c7f82fa0fae906e430ca4755c72289ac943ba
+pauli https://github.com/tembolo1284/pauli.git 9ee8d77a8b464ab8e0b2344337497337fe0b540a

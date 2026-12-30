@@ -151,10 +151,16 @@ prints the same data as text. Add `--counts-only` to leave out every amount.
 
 ## Checks
 
-    cargo test --workspace
-    cargo clippy --workspace --all-targets -- -D warnings
-    scripts/fmt.sh --check
-    scripts/desk-live-test.sh
+    scripts/ci.sh
+
+That one script runs every check: the fixtures against their digests and
+against their owners' files, `scripts/fmt.sh --check`, the lock file, the
+workspace tests, strict clippy, the fixture dump and the launcher tests. It
+needs ferrumquant, riskrt and pauli checked out beside this repository.
+
+CI runs the same script on every push to main and on every pull request. It
+checks the three repositories out at the revisions named in `ci/siblings`,
+so a change that needs a newer one of them moves its hash there.
 
 Every crate here is rustfmt-formatted. `scripts/fmt.sh` formats them, and
 with `--check` it only reports. Do not run `cargo fmt --all` here: it also

@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # ferrumdesk is built against repositories checked out beside it, so
+      # it goes in a directory of its own and they go next to it.
+      - name: ferrumdesk
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: ferrumdesk
+          persist-credentials: false
+
+      - name: ferrumquant, riskrt and pauli at the revisions in ci/siblings
+        run: bash ferrumdesk/scripts/ci-siblings.sh
+
+      - name: Rust toolchain named in rust-toolchain.toml
+        working-directory: ferrumdesk
+        run: |
+          channel="$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
+          rustc --version
+          cargo fmt --version
+
+      - name: Build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ferrumdesk/target
+          key: ci-${{ runner.os }}-${{ hashFiles('ferrumdesk/rust-toolchain.toml', 'ferrumdesk/Cargo.lock', 'ferrumdesk/ci/siblings') }}
+
+      - name: Checks
+        working-directory: ferrumdesk
+        run: bash scripts/ci.sh
