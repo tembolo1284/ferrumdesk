@@ -252,14 +252,21 @@ fn print(frame: &LedgerFrame, root: &Path, max_age: Duration, counts_only: bool)
             ValueState::Measured {
                 holdings_total,
                 cash,
+                par_cash_total,
                 net,
                 unvalued_wallets,
                 ..
-            } => println!(
-                "  #{} worth  {net} USD at the bid: holdings {holdings_total}, cash {cash}, \
-                 {unvalued_wallets} wallets not valued",
-                row.source
-            ),
+            } => {
+                let at_par = match par_cash_total {
+                    Some(total) => format!(", cash at par {total}"),
+                    None => String::new(),
+                };
+                println!(
+                    "  #{} worth  {net} USD at the bid: holdings {holdings_total}, cash {cash}\
+                     {at_par}, {unvalued_wallets} wallets not valued",
+                    row.source
+                );
+            }
             ValueState::Unknown(reason) => {
                 println!("  #{} worth  UNKNOWN: {reason}", row.source);
             }

@@ -486,8 +486,16 @@ pub enum ValueState {
         holdings: Vec<(String, Amount)>,
         holdings_total: Amount,
         cash: Amount,
+        /// Wallets the limits file counts as cash at one dollar a unit,
+        /// with the dollars riskrt stated for each. No price supports
+        /// them. Empty when the limits file names none.
+        par_cash: Vec<(String, Amount)>,
+        /// Their sum, when there is any.
+        par_cash_total: Option<Amount>,
+        /// The holdings, the cash and the cash at par.
         net: Amount,
-        /// Wallets outside the limits. No amount here includes them.
+        /// Wallets outside the limits that are not counted at par. No
+        /// amount here includes them.
         unvalued_wallets: u64,
     },
     /// A covered product or the cash is unknown, so riskrt states no value.

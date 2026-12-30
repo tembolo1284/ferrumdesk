@@ -32,6 +32,8 @@ const PRICE_SCALE: u32 = 2;
 const MAX_PRICE_SCALE: u32 = 18;
 const MAX_PRODUCTS: usize = 16;
 const MAX_OUTSIDE: usize = 256;
+/// riskrt lets a limits file name at most this many wallets as cash.
+const MAX_PAR_CASH: usize = 4;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,12 +154,28 @@ enum PortfolioLine {
         cash_usd: String,
         holdings: Vec<Valued>,
         holdings_usd: String,
+        // Present only when the limits file names wallets to count as
+        // cash at one dollar a unit.
+        #[serde(default)]
+        par_cash: Vec<ParCash>,
+        #[serde(default)]
+        par_cash_usd: Option<String>,
         net_usd: String,
         unvalued_wallets: u64,
     },
     Unknown {
         reason: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParCash {
+    currency: String,
+    // The wallets' exact total. riskrt's verify action checks it against
+    // `value_usd`. The desk shows the dollars riskrt stated.
+    total: String,
+    value_usd: String,
 }
 
 #[derive(Deserialize)]
@@ -293,7 +311,7 @@ pub(crate) fn parse(body: Value) -> Result<Exposure, String> {
 
     let value = match &body.portfolio {
         Some(portfolio) => Some(Box::new(
-            value(portfolio, &lines, outside.len())
+            value(portfolio, &lines, &outside)
                 .ok_or("portfolio value does not match the product lines")?,
         )),
         None => None,
@@ -481,9 +499,10 @@ fn gross(line: &GrossLine) -> Option<(Amount, GrossState)> {
 
 /// riskrt's value line. The desk adds nothing up: it requires only that
 /// the line names the covered products in order, is priced at the bid,
-/// counts the wallets outside, and states a value exactly when every
-/// product is measured.
-fn value(line: &PortfolioLine, lines: &[Line], outside: usize) -> Option<ValueState> {
+/// names each wallet counted at par once and in order, counts the other
+/// wallets outside, and states a value exactly when every product is
+/// measured.
+fn value(line: &PortfolioLine, lines: &[Line], outside: &[(String, String)]) -> Option<ValueState> {
     let whole = lines.iter().all(|line| line.state.is_ok());
     match line {
         PortfolioLine::Measured {
@@ -492,17 +511,43 @@ fn value(line: &PortfolioLine, lines: &[Line], outside: usize) -> Option<ValueSt
             cash_usd,
             holdings,
             holdings_usd,
+            par_cash,
+            par_cash_usd,
             net_usd,
             unvalued_wallets,
         } => {
+            // A wallet counted at par is still listed outside the limits
+            // when it holds anything, and is then not among the unvalued.
+            let at_par = |currency: &str| par_cash.iter().any(|entry| entry.currency == currency);
+            let unvalued = outside
+                .iter()
+                .filter(|(currency, _)| !at_par(currency))
+                .count();
             if !whole
                 || valuation != VALUE_AT
                 || exact(cash).is_none()
                 || holdings.len() != lines.len()
-                || usize::try_from(*unvalued_wallets) != Ok(outside)
+                || usize::try_from(*unvalued_wallets) != Ok(unvalued)
+                || par_cash.is_empty() != par_cash_usd.is_none()
+                || par_cash.len() > MAX_PAR_CASH
             {
                 return None;
             }
+            let mut counted: Vec<(String, Amount)> = Vec::with_capacity(par_cash.len());
+            for entry in par_cash {
+                let ordered = counted
+                    .last()
+                    .is_none_or(|(last, _)| *last < entry.currency);
+                if !is_currency(&entry.currency) || entry.currency == QUOTE || !ordered {
+                    return None;
+                }
+                exact(&entry.total)?;
+                counted.push((entry.currency.clone(), money(&entry.value_usd)?));
+            }
+            let par_cash_total = match par_cash_usd {
+                Some(total) => Some(money(total)?),
+                None => None,
+            };
             let mut by_product = Vec::with_capacity(holdings.len());
             for (valued, line) in holdings.iter().zip(lines) {
                 if valued.product != line.product {
@@ -514,6 +559,8 @@ fn value(line: &PortfolioLine, lines: &[Line], outside: usize) -> Option<ValueSt
                 holdings: by_product,
                 holdings_total: money(holdings_usd)?,
                 cash: money(cash_usd)?,
+                par_cash: counted,
+                par_cash_total,
                 net: money(net_usd)?,
                 unvalued_wallets: *unvalued_wallets,
             })

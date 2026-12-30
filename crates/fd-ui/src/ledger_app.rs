@@ -1134,6 +1134,48 @@ mod tests {
         paper.shutdown();
     }
 
+    #[test]
+    fn cash_at_par_is_drawn_as_the_limits_files_own_price() {
+        // riskrt's output when its limits file counts USDC as cash and the
+        // account holds 350.019 USDC beside one more wallet outside.
+        let root = live_snapshot("risk-par", Duration::from_secs(5));
+        add_live_marks(&root, Duration::from_secs(5), |_| {});
+        add_live_exposure(&root, Duration::from_secs(5), |body| {
+            body["portfolio"] = riskrt_value();
+            body["portfolio"]["par_cash"] = serde_json::json!([
+                {"currency": "USDC", "total": "350.019", "value_usd": "350.01"},
+            ]);
+            body["portfolio"]["par_cash_usd"] = "350.01".into();
+            body["portfolio"]["net_usd"] = "4325.76".into();
+            body["portfolio"]["unvalued_wallets"] = 1.into();
+            body["outside"] = serde_json::json!([
+                {"currency": "DOGE", "reason": "not modelled by riskrt"},
+                {"currency": "USDC", "reason": "not modelled by riskrt"},
+            ]);
+        });
+        let (ctx, mut live) = app_with(root.clone(), Environment::Live, Duration::from_secs(120));
+
+        let risk = painted(&ctx, &mut live, LedgerTab::Risk);
+        for expected in [
+            "Worth at the bid: 4,325.76 USD",
+            "Holdings 2,700.00 USD (BTC-USD 1,500.00, ETH-USD 1,200.00, SOL-USD 0.00), \
+             cash 1,275.75 USD, cash at par 350.01 USD (USDC 350.01, counted at one dollar \
+             each by the limits file, with no price behind it).",
+            // Only the wallet that is not counted at par is left out.
+            "1 wallet outside is in no amount.",
+            // It is no exposure. USDC is still named as outside the table.
+            "USDC (not modelled by riskrt)",
+            "2,700.02",
+        ] {
+            assert!(shows(&risk, expected), "risk misses {expected}: {risk:?}");
+        }
+        for unwanted in ["PROBLEM", "STALE", "No worth is stated"] {
+            assert!(!shows(&risk, unwanted), "{risk:?}");
+        }
+        live.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Add pauli's order and fill history, read `age` ago, to a live
     /// snapshot. The rows are the fixture's fictional ones, moved so they
     /// are as old at that read as they are in the fixture. The trade time

@@ -89,6 +89,12 @@ riskrt states it only when every covered product and the cash are measured.
 Otherwise the tab says no worth is stated, and why. It is not a P&L: there
 is no cost in it.
 
+riskrt's limits file can name wallets to count as cash, for example
+`"cash_at_par": ["USDC"]`. riskrt then counts each unit in them as one
+dollar and adds them to the worth. The Risk tab shows that amount apart
+from the holdings and the cash, and says it is the limits file's own price
+with no market price behind it. It changes no exposure and no limit.
+
 ### One command for the live desk
 
     scripts/desk-live.sh

@@ -5,5 +5,5 @@
 # hash in the same commit. Your own checkouts beside this one are never read
 # from this file and never touched by it.
 ferrumquant https://github.com/tembolo1284/ferrumquant.git 054669e7bd848ad3bc5391c6517292f8edc1c68c
-riskrt https://github.com/tembolo1284/riskrt.git de32d76b39f813c015512a180cf1a947074c7c99
+riskrt https://github.com/tembolo1284/riskrt.git 73f3d61dddee1c4e826ae797f8a1fec9d1528759
 pauli https://github.com/tembolo1284/pauli.git 9ee8d77a8b464ab8e0b2344337497337fe0b540a

@@ -434,9 +434,14 @@ fn riskrts_value_is_read_as_riskrt_states_it() {
             holdings,
             holdings_total,
             cash,
+            par_cash,
+            par_cash_total,
             net,
             unvalued_wallets,
         } => {
+            // The limits file names no cash at par here.
+            assert!(par_cash.is_empty());
+            assert_eq!(*par_cash_total, None);
             let named: Vec<(&str, String)> = holdings
                 .iter()
                 .map(|(product, value)| (product.as_str(), value.to_string()))
@@ -556,6 +561,183 @@ fn a_value_that_does_not_match_its_summary_shows_no_number_at_all() {
     );
     assert!(reason("value-extra-field", |body| {
         body["portfolio"]["pnl_usd"] = json!("1.00");
+    })
+    .contains("unexpected exposure layout"));
+}
+
+/// riskrt's value section when its limits file counts USDC as cash and
+/// the account holds 350.019 USDC: its own output for that evidence.
+fn riskrt_value_with_usdc() -> Value {
+    let mut value = riskrt_value();
+    value["par_cash"] = json!([
+        {"currency": "USDC", "total": "350.019", "value_usd": "350.01"},
+    ]);
+    value["par_cash_usd"] = json!("350.01");
+    value["net_usd"] = json!("4325.76");
+    value
+}
+
+/// The wallet is still listed outside the limits, as riskrt lists it.
+fn usdc_outside() -> Value {
+    json!([{"currency": "USDC", "reason": "not modelled by riskrt"}])
+}
+
+#[test]
+fn cash_at_par_is_read_as_riskrt_states_it() {
+    let mut body = live_body();
+    body["portfolio"] = riskrt_value_with_usdc();
+    body["outside"] = usdc_outside();
+    let frame = read_live("par-measured", &body);
+
+    assert!(frame.problems.is_empty(), "{:?}", frame.problems);
+    match &frame.exposure_value[0].state {
+        ValueState::Measured {
+            holdings_total,
+            cash,
+            par_cash,
+            par_cash_total,
+            net,
+            unvalued_wallets,
+            ..
+        } => {
+            let counted: Vec<(&str, String)> = par_cash
+                .iter()
+                .map(|(currency, value)| (currency.as_str(), value.to_string()))
+                .collect();
+            assert_eq!(counted, [("USDC", "350.01".to_owned())]);
+            assert_eq!(
+                par_cash_total.map(|total| total.to_string()),
+                Some("350.01".to_owned())
+            );
+            assert_eq!(holdings_total.to_string(), "2700.00");
+            assert_eq!(cash.to_string(), "1275.75");
+            assert_eq!(net.to_string(), "4325.76");
+            // USDC is outside the limits and counted at par, so it is
+            // not among the wallets left out of the worth.
+            assert_eq!(*unvalued_wallets, 0);
+        }
+        other => panic!("expected a measured value, got {other:?}"),
+    }
+    // It is no exposure: the lines and the wallet outside are as before.
+    assert_eq!(frame.exposure.len(), 3);
+    assert_eq!(frame.exposure_outside.len(), 1);
+    assert_eq!(frame.exposure_outside[0].currency, "USDC");
+
+    // A named wallet that holds nothing is not listed outside at all,
+    // and another wallet outside is still counted as left out.
+    let mut body = live_body();
+    body["portfolio"] = riskrt_value_with_usdc();
+    body["portfolio"]["par_cash"][0] =
+        json!({"currency": "USDC", "total": "0", "value_usd": "0.00"});
+    body["portfolio"]["par_cash_usd"] = json!("0.00");
+    body["portfolio"]["net_usd"] = json!("3975.75");
+    body["portfolio"]["unvalued_wallets"] = json!(1);
+    body["outside"] = json!([{"currency": "DOGE", "reason": "not modelled by riskrt"}]);
+    let frame = read_live("par-empty", &body);
+    assert!(frame.problems.is_empty(), "{:?}", frame.problems);
+    match &frame.exposure_value[0].state {
+        ValueState::Measured {
+            par_cash,
+            unvalued_wallets,
+            ..
+        } => {
+            assert_eq!(par_cash[0].1.to_string(), "0.00");
+            assert_eq!(*unvalued_wallets, 1);
+        }
+        other => panic!("expected a measured value, got {other:?}"),
+    }
+}
+
+#[test]
+fn cash_at_par_that_does_not_match_its_summary_shows_no_number_at_all() {
+    let reason = |name: &str, edit: fn(&mut Value)| {
+        unreadable(name, |body| {
+            body["portfolio"] = riskrt_value_with_usdc();
+            body["outside"] = usdc_outside();
+            edit(body);
+        })
+    };
+    let mismatch = "portfolio value does not match the product lines";
+
+    // The wallets and their sum come together or not at all.
+    assert_eq!(
+        reason("par-no-sum", |body| {
+            body["portfolio"]
+                .as_object_mut()
+                .unwrap()
+                .remove("par_cash_usd");
+        }),
+        mismatch
+    );
+    assert_eq!(
+        reason("par-no-wallets", |body| {
+            body["portfolio"]
+                .as_object_mut()
+                .unwrap()
+                .remove("par_cash");
+        }),
+        mismatch
+    );
+    // A wallet counted at par cannot also be counted as left out.
+    assert_eq!(
+        reason("par-and-unvalued", |body| {
+            body["portfolio"]["unvalued_wallets"] = json!(1);
+        }),
+        mismatch
+    );
+    // The dollar itself, a code that is no currency, a wallet named
+    // twice, and more wallets than riskrt allows.
+    assert_eq!(
+        reason("par-usd", |body| {
+            body["portfolio"]["par_cash"][0]["currency"] = json!("USD");
+            body["portfolio"]["unvalued_wallets"] = json!(1);
+        }),
+        mismatch
+    );
+    assert_eq!(
+        reason("par-lowercase", |body| {
+            body["portfolio"]["par_cash"][0]["currency"] = json!("usdc");
+            body["portfolio"]["unvalued_wallets"] = json!(1);
+        }),
+        mismatch
+    );
+    assert_eq!(
+        reason("par-twice", |body| {
+            let again = body["portfolio"]["par_cash"][0].clone();
+            body["portfolio"]["par_cash"]
+                .as_array_mut()
+                .unwrap()
+                .push(again);
+        }),
+        mismatch
+    );
+    assert_eq!(
+        reason("par-too-many", |body| {
+            body["portfolio"]["par_cash"] = json!([
+                {"currency": "DAI", "total": "0", "value_usd": "0.00"},
+                {"currency": "PYUSD", "total": "0", "value_usd": "0.00"},
+                {"currency": "USDC", "total": "350.019", "value_usd": "350.01"},
+                {"currency": "USDS", "total": "0", "value_usd": "0.00"},
+                {"currency": "USDT", "total": "0", "value_usd": "0.00"},
+            ]);
+        }),
+        mismatch
+    );
+    // Dollars that are not cents, and a total that is not a decimal.
+    assert_eq!(
+        reason("par-not-cents", |body| {
+            body["portfolio"]["par_cash"][0]["value_usd"] = json!("350.019");
+        }),
+        mismatch
+    );
+    assert_eq!(
+        reason("par-bad-total", |body| {
+            body["portfolio"]["par_cash"][0]["total"] = json!("350,019");
+        }),
+        mismatch
+    );
+    assert!(reason("par-extra-field", |body| {
+        body["portfolio"]["par_cash"][0]["bid"] = json!("1.00");
     })
     .contains("unexpected exposure layout"));
 }

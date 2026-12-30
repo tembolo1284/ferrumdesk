@@ -596,6 +596,8 @@ fn worth(ui: &mut egui::Ui, view: &LedgerView<'_>, line: &ValueRow) {
             holdings,
             holdings_total,
             cash: cash_usd,
+            par_cash,
+            par_cash_total,
             net,
             unvalued_wallets,
         } => {
@@ -615,11 +617,28 @@ fn worth(ui: &mut egui::Ui, view: &LedgerView<'_>, line: &ValueRow) {
                 1 => " 1 wallet outside is in no amount.".to_owned(),
                 count => format!(" {count} wallets outside are in no amount."),
             };
+            // What the limits file counts as cash is said to be that: the
+            // file's own price of one dollar, which no mark supports.
+            let at_par = match par_cash_total {
+                Some(total) => {
+                    let wallets: Vec<String> = par_cash
+                        .iter()
+                        .map(|(currency, value)| format!("{currency} {}", cash(*value).text))
+                        .collect();
+                    format!(
+                        ", cash at par {} USD ({}, counted at one dollar each by the limits \
+                         file, with no price behind it)",
+                        cash(*total).text,
+                        wallets.join(", ")
+                    )
+                }
+                None => String::new(),
+            };
             ui.colored_label(
                 MUTED,
                 format!(
-                    "Holdings {} USD ({}), cash {} USD. riskrt prices the worth at the bid \
-                     and rounds down, so it is below the exposure.{left_out}",
+                    "Holdings {} USD ({}), cash {} USD{at_par}. riskrt prices the worth at \
+                     the bid and rounds down, so it is below the exposure.{left_out}",
                     cash(*holdings_total).text,
                     named.join(", "),
                     cash(*cash_usd).text
