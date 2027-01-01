@@ -117,7 +117,7 @@ fn run_ledger(dir: &str, cli: &Cli) -> Result<()> {
     let title = format!("ferrumdesk [{}] read-only ledger", environment.label());
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 820.0])
+            .with_inner_size(fd_ui::theme::WINDOW_SIZE)
             .with_title(title.clone()),
         ..Default::default()
     };
@@ -227,7 +227,7 @@ fn main() -> Result<()> {
     let curve_name = desk.curve.clone();
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 820.0])
+            .with_inner_size(fd_ui::theme::WINDOW_SIZE)
             .with_title("ferrumdesk"),
         ..Default::default()
     };

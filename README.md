@@ -110,6 +110,10 @@ stay empty until that watcher is stopped and started again.
 without `--portfolio` is named the same way, and the Risk tab shows no worth
 until it is restarted.
 
+Both windows draw at 1.15 times egui's own size and open at 1600 by 940.
+Ctrl with + or - changes the size while a window is open, and Ctrl with 0
+goes back to egui's own size. The choice is not kept for the next run.
+
 `--no-desk` runs the watchers only, and `--check` says what would be started
 without starting anything. Paths, products and the interval are environment
 variables, listed by `scripts/desk-live.sh --help`. The script never reads

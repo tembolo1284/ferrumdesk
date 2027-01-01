@@ -5,7 +5,25 @@ pub const DOWN: Color32 = Color32::from_rgb(0xe5, 0x53, 0x4b);
 pub const MUTED: Color32 = Color32::from_rgb(0x8a, 0x8f, 0x98);
 pub const ACCENT: Color32 = Color32::from_rgb(0x5b, 0x9c, 0xf5);
 
+/// Everything is drawn this much larger than egui's own size: text,
+/// spacing and column widths alike, so the layout keeps its proportions.
+/// Ctrl with + or - still changes it while a window is open, and Ctrl
+/// with 0 goes back to egui's own size.
+pub const ZOOM: f32 = 1.15;
+
+/// The size a window opens at, in egui's own points. It grows with `ZOOM`
+/// so that a table shows as many columns as before.
+pub const WINDOW_SIZE: [f32; 2] = [1600.0, 940.0];
+
+// A bit larger, not a different layout. And the window shows about what
+// the 1400 by 820 window showed at egui's own size. The build fails if a
+// later edit to one constant forgets the other.
+const _: () = assert!(ZOOM > 1.0 && ZOOM < 1.5);
+const _: () = assert!(WINDOW_SIZE[0] / ZOOM > 1390.0 && WINDOW_SIZE[1] / ZOOM > 815.0);
+
 pub fn apply(ctx: &egui::Context) {
+    ctx.set_zoom_factor(ZOOM);
+
     let mut v = Visuals::dark();
     v.panel_fill = Color32::from_rgb(0x14, 0x16, 0x1a);
     v.window_fill = Color32::from_rgb(0x1b, 0x1e, 0x24);
@@ -59,4 +77,18 @@ pub fn pct(x: f64) -> String {
 }
 pub fn bp(x: f64) -> String {
     format!("{:.2}", x * 1e4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply, ZOOM};
+
+    #[test]
+    fn the_theme_draws_everything_at_the_zoom_it_names() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        // egui takes a new zoom at the end of a pass.
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        assert!((ctx.zoom_factor() - ZOOM).abs() < f32::EPSILON);
+    }
 }
